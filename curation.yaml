@@ -4,6 +4,9 @@
 not_entities:
   Polymetis: "Polymetis is the robot control software the experiments ran on, not a model"
   SIMPLER: "SIMPLER is an evaluation suite (a benchmark term of the ontology), not a training dataset"
+  L1 regression: "L1 regression is a training objective (the loss OpenVLA-OFT uses), not a model"
+  Adaptive Action Ensemble: "Adaptive Action Ensemble is CogACT's inference strategy for combining action predictions, not a model"
+  action expert: "the action expert is a module inside π0, not a model of its own"
 
 same:  # rows that are one thing; the first name is merged into the second
   datasets:
