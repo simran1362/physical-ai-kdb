@@ -1,4 +1,4 @@
-# Appendix to findings.md: every row the LIBERO-Plus ingest changed (lake snapshots 349 → 357, kDB submission-1 → 3a026e7)
+# Appendix to findings.md: every row the LIBERO-Plus ingest changed (lake snapshots 349 → 357, kDB submission-1 → 2932c67)
 
 ## papers: 1 inserted, 0 updated, 0 deleted
 

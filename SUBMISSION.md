@@ -1,6 +1,7 @@
 # Submission: team `simran`
 
 Each submission is a git tag of this repository plus the lake export made at that tag (`kdb export`).
+Repository: <https://github.com/simran1362/physical-ai-kdb> (tags `submission-1` and `submission-2`).
 
 | | Tag | Lake export | What it holds |
 |---|---|---|---|
