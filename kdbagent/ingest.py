@@ -265,9 +265,10 @@ def check_quote(ev: Evidence, pages: list[int], q: Quote) -> str | None:
     return f"page {q.page}: {q.quote[:160]!r} is not on that page word for word (or it joins two columns)"
 
 
-def make_fact_agent(model, settings: dict | None = None, retries: int = 2) -> Agent[ChunkDeps, ChunkFacts]:
-    agent = Agent(model, deps_type=ChunkDeps, output_type=NativeOutput(ChunkFacts), instructions=FACT_INSTRUCTIONS,
-                  retries=retries, model_settings=settings or None)
+def make_fact_agent(model, settings: dict | None = None, retries: int = 2,
+                    instructions: str | None = None) -> Agent[ChunkDeps, ChunkFacts]:
+    agent = Agent(model, deps_type=ChunkDeps, output_type=NativeOutput(ChunkFacts),
+                  instructions=instructions or FACT_INSTRUCTIONS, retries=retries, model_settings=settings or None)
 
     @agent.output_validator
     def facts_are_in_the_paper(ctx: RunContext[ChunkDeps], out: ChunkFacts) -> ChunkFacts:
@@ -495,6 +496,60 @@ def _run(agent: Agent, prompt: str, instructions: str, deps, context: int, usage
 def known_block(reg: Registry, kind: str, limit: int = 120) -> str:
     names = sorted({e.title for e in reg.entities.values() if e.kind == kind}, key=str.lower)
     return ", ".join(names[:limit]) or "(none yet)"
+
+
+TRAINING_INSTRUCTIONS = """\
+You read sentences taken from a research paper about robot learning, each with its page number, and you extract which models were trained on which robot datasets, for a knowledge base whose every claim must be checkable against the paper.
+
+Return:
+- training: each sentence that says a model was pretrained, trained, fine-tuned or co-trained on a dataset: model, dataset, role (one label from ROLE), quote (the sentence, or the clause of it that says so, copied exactly) and page. The quote must name the dataset.
+- datasets: each robot dataset those sentences name that is not in KNOWN DATASETS, if a sentence of the list says how its data was collected: name, aliases, description, quote and page (a sentence that names it), collection (labels from COLLECTION) and collection_quote (the sentence that says how it was collected).
+- models: leave empty.
+
+Rules:
+- Copy quotes exactly from the sentences given; never join two sentences. A quote has at most 35 words.
+- A benchmark is a dataset only when a sentence says a model was trained on its demonstrations, such as "LIBERO-90" or "CALVIN".
+- When the paper's own model is trained ("we train our model on ..."), use the paper's own model name given in the prompt.
+- When a model or dataset is the same as one in KNOWN, write its name exactly as KNOWN lists it.
+- Give at most 8 training links, the clearest ones. Leave the lists empty rather than guess.
+"""
+TRAINING_SENTENCE = re.compile(r"\b(pre-?train\w*|train(ed|ing|s)?|fine-?tun\w*|finetun\w*|co-?train\w*)\b"
+                               r"[^.]{0,120}\b(on|with|using|from)\b", re.I)
+NAMED = re.compile(r"\b[A-Z][A-Za-z0-9-]*[A-Z0-9][A-Za-z0-9-]*|\bdata(set)?s?\b|demonstrations|episodes|trajectories")
+MAX_TRAINING_SENTENCES = 40
+
+
+def training_sentences(ev: Evidence, pages: list[int]) -> list[tuple[int, str]]:
+    """The sentences of the paper that say something was trained on something, with their pages."""
+    out, seen = [], set()
+    for n in pages:
+        for sent in ev.sentences(n):
+            if len(sent) > 400 or not TRAINING_SENTENCE.search(sent) or not NAMED.search(sent):
+                continue
+            k = sent.lower()
+            if k not in seen:
+                seen.add(k)
+                out.append((n, sent))
+    return out[:MAX_TRAINING_SENTENCES]
+
+
+def read_training(agent, ev: Evidence, pages: list[int], title: str, own: list[str], reg: Registry, terms: Terms,
+                  context: int, usage: Usage) -> ChunkFacts | None:
+    """One pass over the training sentences of the whole paper, the appendix included."""
+    sents = training_sentences(ev, pages)
+    if not sents:
+        return None
+    head = (f"PAPER: {title} (arXiv {ev.pdf.stem}). The paper's own model: {', '.join(own) or 'none'}.\n"
+            f"KNOWN MODELS: {known_block(reg, 'model')}\n"
+            f"KNOWN DATASETS: {known_block(reg, 'dataset')}\n"
+            f"COLLECTION labels:\n{terms.menu('collection', 'datasets')}\n"
+            f"ROLE labels:\n{terms.menu('roles', 'datasets')}\n\nSENTENCES:\n")
+    lines = [f"[page {n}] {t}" for n, t in sents]
+    while lines and guard.estimate(head + "\n".join(lines) + TRAINING_INSTRUCTIONS) > context * guard.SHARE * 0.8:
+        lines.pop()
+    used = sorted({n for n, _ in sents[:len(lines)]})
+    return _run(agent, head + "\n".join(lines), TRAINING_INSTRUCTIONS, ChunkDeps(ev, used, terms), context, usage,
+                f"training sentences ({len(lines)})")
 
 
 def read_facts(agent, ev: Evidence, pages: list[tuple[int, str, list]], body: list[int], title: str, reg: Registry,
@@ -978,6 +1033,14 @@ def ingest(ctx: Context, pdf: Path, model, settings: dict | None, context: int, 
                     and normalize_name(prefix) not in data_names):
                 own = [prefix]
         own = list(dict.fromkeys(o for o in own if o))[:3]
+        try:  # the training pass: every training sentence of the paper, appendix included
+            train_agent = make_fact_agent(model, settings, retries=1, instructions=TRAINING_INSTRUCTIONS)
+            extra = read_training(train_agent, ev, [n for n, _, _ in pages], title, own, reg, terms, context, usage)
+            if extra is not None:
+                extra.models = []
+                facts.append(extra)
+        except Exception as e:  # noqa: BLE001 - the pass adds links; it never stops the paper
+            log(f"  training pass skipped: {type(e).__name__}: {e}")
         tables = candidate_tables(pages)
         log(f"  {len(tables)} candidate results table(s); the paper's model: {', '.join(own) or '?'}")
         table_agent = make_table_agent(model, settings)

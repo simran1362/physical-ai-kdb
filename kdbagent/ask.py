@@ -36,8 +36,9 @@ from kdb_tools.actions import Context
 from kdb_tools.tools import KdbTools, ToolInputError
 from kdb_tools.validate import normalize_name
 from pydantic import BaseModel, Field
-from pydantic_ai import Agent, ModelRetry, RunContext
-from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart
+from pydantic_ai import Agent, ModelRetry, PromptedOutput, RunContext, capture_run_messages
+from pydantic_ai.exceptions import UnexpectedModelBehavior, UsageLimitExceeded
+from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelRequest, ToolReturnPart
 from pydantic_ai.capabilities import ProcessHistory
 from pydantic_ai.usage import UsageLimits
 
@@ -86,6 +87,7 @@ class AskDeps:
     terms: Terms
     context: int
     seen: set[str] = field(default_factory=set)
+    prefetched: bool = False
 
     @property
     def con(self):
@@ -250,11 +252,11 @@ def _fits(deps: AskDeps, messages: list[ModelMessage]) -> list[ModelMessage]:
 # the agent
 # ---------------------------------------------------------------------------------------------
 
-def make_agent(model, settings: dict | None = None, retries: int = 2) -> Agent[AskDeps, Answer]:
+def make_agent(model, settings: dict | None = None, retries: int = 3) -> Agent[AskDeps, Answer]:
     def processor(ctx: RunContext[AskDeps], messages: list[ModelMessage]) -> list[ModelMessage]:
         return _fits(ctx.deps, messages)
 
-    agent = Agent(model, deps_type=AskDeps, output_type=Answer, instructions=INSTRUCTIONS, retries=retries,
+    agent = Agent(model, deps_type=AskDeps, output_type=PromptedOutput(Answer), instructions=INSTRUCTIONS, retries=retries,
                   model_settings=settings or None, capabilities=[ProcessHistory(processor)])
 
     @agent.tool
@@ -532,13 +534,105 @@ def make_agent(model, settings: dict | None = None, retries: int = 2) -> Agent[A
             keep.append(c)
         if answer.answerable and not answer.claims:
             problems.append("an answerable question needs claims; if the rows do not hold the answer, set answerable to false")
+        if not answer.answerable and ctx.deps.prefetched and ctx.retry == 0 and retrying:
+            problems.append("the ROWS FOUND block of the question lists rows of the kDB that match its names and terms; "
+                            "read them (and call tools if you need more) and answer from them with claims. Refuse only "
+                            "if none of them answers the question")
         if problems and retrying:
             raise ModelRetry("Fix these and return the whole answer again:\n- " + "\n- ".join(problems))
         if answer.answerable and not keep:
             return Answer(answerable=False, claims=[], note=answer.note or "no claim of the answer could be checked against the lake")
         return Answer(answerable=answer.answerable, claims=keep, note=answer.note)
 
+    agent.kdb_search = {"find": find, "results": results, "training": training, "contested": contested}
     return agent
+
+
+# ---------------------------------------------------------------------------------------------
+# retrieval before the model: the rows that match the names and terms of the question
+# ---------------------------------------------------------------------------------------------
+
+PREFETCH_KINDS = {"benchmarks": "benchmark", "tasks": "task", "embodiments": "embodiment",
+                  "perturbations": "perturbation"}
+PREFETCH_CHARS = 9000
+
+
+def _mentions(question: str, candidates: list[tuple[str, str]]) -> list[str]:
+    """The values whose normalized label occurs in the normalized question, longest labels first, without
+    a label that is only part of a longer one found (LIBERO inside LIBERO-Long)."""
+    q = normalize_name(question)
+    found, spans = [], []
+    for label, value in sorted(candidates, key=lambda x: -len(x[0])):
+        if len(label) < 3:
+            continue
+        i = q.find(label)
+        while i >= 0:
+            if not any(a <= i and i + len(label) <= b for a, b in spans):
+                spans.append((i, i + len(label)))
+                if value not in found:
+                    found.append(value)
+                break
+            i = q.find(label, i + 1)
+    return found
+
+
+def prefetch(agent, deps: AskDeps, question: str) -> str:
+    """Run the searches the question's names and terms call for, and return their results as a block."""
+    from types import SimpleNamespace
+
+    tools = getattr(agent, "kdb_search", None)
+    if not tools:
+        return ""
+    ctx = SimpleNamespace(deps=deps)
+    names = Names(deps.con)
+    ents = _mentions(question, [(k, iri) for k, iri in names.names])
+    terms = []
+    for kind in PREFETCH_KINDS:
+        cands = [(normalize_name(x), t.iri) for t in deps.terms.of(kind) for x in t.labels]
+        terms += [(kind, iri) for iri in _mentions(question, cands)]
+    out: dict[str, object] = {}
+
+    def call(key, fn, **kw):
+        try:
+            got = fn(ctx, **kw)
+        except Exception:  # a filter that does not apply: leave it out
+            return
+        if isinstance(got, dict) and not got.get("total"):
+            return
+        out[key] = got
+
+    filters = {}
+    for kind, iri in terms:
+        col = PREFETCH_KINDS[kind]
+        label = deps.terms.label(iri)
+        if kind == "benchmarks" and deps.terms.by_iri.get(iri) and deps.terms.by_iri[iri].broader:
+            filters.setdefault("suite", label)
+        elif kind == "benchmarks":
+            filters.setdefault("benchmark", label)
+        else:
+            filters.setdefault(col, label)
+    models = [i for i in ents if names.kind.get(i) == "model"]
+    datasets = [i for i in ents if names.kind.get(i) == "dataset"]
+    for iri in ents[:4]:
+        call(f"find {names.title[iri]}", tools["find"], name=names.title[iri], kind=names.kind[iri])
+    for iri in models[:3]:
+        t = names.title[iri]
+        call(f"results model={t} {filters}", tools["results"], model=t, limit=25, **filters)
+        if filters and f"results model={t} {filters}" not in out:
+            call(f"results model={t}", tools["results"], model=t, limit=25)
+        call(f"training model={t}", tools["training"], model=t, limit=15)
+        call(f"contested model={t}", tools["contested"], model=t, limit=10)
+    for iri in datasets[:2]:
+        call(f"training dataset={names.title[iri]}", tools["training"], dataset=names.title[iri], limit=20)
+    if not models and filters:
+        call(f"results {filters}", tools["results"], limit=30, **filters)
+    if not out:
+        return ""
+    text = json.dumps(out, ensure_ascii=False, default=str)
+    if len(text) > PREFETCH_CHARS:
+        text = text[:PREFETCH_CHARS] + " …(cut; call the tools for the rest)"
+    deps.prefetched = True
+    return text
 
 
 @dataclass
@@ -554,7 +648,21 @@ class Asked:
 def run(agent: Agent[AskDeps, Answer], ctx: Context, question: str, context: int, request_limit: int = 14) -> Asked:
     terms = load_terms(Path(ctx.root))
     deps = AskDeps(KdbTools(ctx.root, ctx=ctx), terms, context)
-    result = agent.run_sync(question, deps=deps, usage_limits=UsageLimits(request_limit=request_limit))
+    with capture_run_messages() as messages:
+        try:
+            found = prefetch(agent, deps, question)
+            prompt = (f"ROWS FOUND by searching the kDB for the names and terms of the question (call the tools "
+                      f"for anything else):\n{found}\n\nQUESTION: {question}") if found else question
+            result = agent.run_sync(prompt, deps=deps, usage_limits=UsageLimits(request_limit=request_limit))
+        except (UnexpectedModelBehavior, UsageLimitExceeded) as e:
+            # The model gave no answer that passes the checks: the program says so rather than guess.
+            out = Answer(answerable=False, claims=[], note=f"no answer could be checked against the kDB ({e})")
+            inp = sum((getattr(m, "usage", None).input_tokens or 0) for m in messages if getattr(m, "usage", None))
+            outp = sum((getattr(m, "usage", None).output_tokens or 0) for m in messages if getattr(m, "usage", None))
+            usage = {"requests": sum(1 for m in messages if getattr(m, "usage", None)), "input_tokens": inp,
+                     "output_tokens": outp}
+            return Asked(question, out, [], usage, ModelMessagesTypeAdapter.dump_json(messages).decode(),
+                         [f"the model run failed: {e}"])
     out = result.output
     warnings = []
     for m in result.all_messages():

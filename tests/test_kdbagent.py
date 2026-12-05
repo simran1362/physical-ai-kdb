@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 
 import pytest
-from pydantic_ai.messages import ModelResponse, ToolCallPart
+from pydantic_ai.messages import ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from kdbagent import ask, history, ingest, pdfread
@@ -96,7 +96,7 @@ def scripted(*answers):
     def respond(messages, info: AgentInfo) -> ModelResponse:
         out = answers[min(calls["n"], len(answers) - 1)]
         calls["n"] += 1
-        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, out)])
+        return ModelResponse(parts=[TextPart(json.dumps(out))])
 
     return FunctionModel(respond), calls
 
@@ -117,7 +117,7 @@ def test_ask_sends_back_a_number_the_row_does_not_hold():
 
 def test_ask_drops_bad_claims_after_the_last_retry_and_refuses():
     bad = {"answerable": True, "claims": [{"text": "OpenVLA reaches 76.5%.", "object": ROW, "evidence": [5]}]}
-    out, _ = run_scripted(bad, bad, bad, bad)
+    out, _ = run_scripted(bad, bad, bad, bad, bad)
     assert not out.answerable and not out.claims
 
 
