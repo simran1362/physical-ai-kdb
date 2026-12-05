@@ -22,7 +22,7 @@ import pdfplumber
 
 NUMBER = re.compile(r"^\(?[-+]?(?:\d+(?:\.\d+)?|\.\d+)\)?(?:%|\*|†|‡|∗)?$")
 VALUE = re.compile(r"[-+]?(?:\d+(?:\.\d+)?|\.\d+)")
-CAPTION = re.compile(r"^(?:TABLE|Table)\s*([IVXLC]+|\d+|[A-Z]\.?\d+)\s*[:.|∣]?")
+CAPTION = re.compile(r"^((?:Extended|Supplementary)\s+(?:Data\s+)?)?(?:TABLE|Table)\s*([IVXLC]+|\d+|[A-Z]\.?\d+)\s*[:.|∣]?")
 MISSING = {"-", "–", "—", "N/A", "n/a", "NA", "×", "✗", "/"}
 
 
@@ -479,7 +479,7 @@ def _caption(lines: list[Line], region: list[Line], g: float | None,
     para = best[1]
     text = " ".join(ln.text for ln in para)
     m = CAPTION.match(text)
-    return text[:700], ("Table " + m.group(1)) if m else "", para
+    return text[:700], ((m.group(1) or "").split()[0] + " " if m and m.group(1) else "") + ("Table " + m.group(2)) if m else "", para
 
 
 def _table(page, page_no: int, lines: list[Line], region: list[Line], n: int, g: float | None,

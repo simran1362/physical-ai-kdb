@@ -605,6 +605,7 @@ def candidate_tables(pages: list[tuple[int, str, list]]) -> list[pdfread.Table]:
             if len(t.numeric_rows()) < 2 or not any(r.label.strip() for r in t.numeric_rows()):
                 continue
             out.append(t)
+    out.sort(key=lambda t: not t.label)  # captioned tables first; figures read as tables have no caption
     return out[:MAX_TABLES]
 
 
@@ -651,7 +652,8 @@ def table_slug(t: pdfread.Table) -> str:
         num = t.label.split()[-1].rstrip(".:")
         r = roman(num)
         cont = getattr(t, "continued", 0)
-        return (f"table-{r if r else slug(num)}" + (f"-part-{t.part}" if t.part > 1 else "")
+        pre = "extended-" if t.label.startswith("Extended") else "supplementary-" if t.label.startswith("Supplementary") else ""
+        return (f"{pre}table-{r if r else slug(num)}" + (f"-part-{t.part}" if t.part > 1 else "")
                 + (f"-continued-{cont}" if cont > 1 else ""))
     return t.tid
 
