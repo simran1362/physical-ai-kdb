@@ -23,7 +23,7 @@ uv run kdb ask "Which VLA models were trained on Open X-Embodiment, and in what 
 uv run kdb ask "How does OpenVLA-OFT do on LIBERO-Long?" --show --save
 uv run kdb history                           # or: history --paper 2406.09246, history --id 3 --conversation
 uv run kdb standing                          # refresh the standing queries (ingest also does this)
-uv run kdb export "<shared Drive folder>"
+uv run kdb export "https://drive.google.com/drive/u/1/folders/1kT_VX9s2uCUYPhr5HX0icmBk8sMLOwij"
 uv run pytest                                # offline: no model server needed
 ```
 
@@ -167,7 +167,7 @@ okf-validate and okf-ground: 0 errors, 0 warnings. What changed and why: `report
 
 
 * Submission 1: `uv run python scripts/build_library.py` (the 30 papers, oldest first), then
-  `uv run kdb export "<Drive folder>"`. No row cites 2510.13626.
+  `uv run kdb export "https://drive.google.com/drive/u/1/folders/1kT_VX9s2uCUYPhr5HX0icmBk8sMLOwij"`. No row cites 2510.13626.
 * Submission 2: `uv run kdb ingest kdb/papers/2510.13626.pdf`, then `kdb export`. The changes are
   listed with `okf-diff kdb --lake-config kdb.toml --snapshots <before> <after>` and
   `okf-diff kdb --git HEAD~1 HEAD`. The report is `reports/findings.md`.
