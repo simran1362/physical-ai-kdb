@@ -5,7 +5,7 @@ Each submission is a git tag of this repository plus the lake export made at tha
 | | Tag | Lake export | What it holds |
 |---|---|---|---|
 | Submission 1 | `submission-1` | `simran-349` | the kDB built from the 30 papers of the library. No row cites 2510.13626 |
-| Submission 2 | `submission-2` | the export named in the `submission-2` tag message | the same kDB after one `kdb ingest kdb/papers/2510.13626.pdf`, and `reports/findings.md` |
+| Submission 2 | `submission-2` | `simran-357` | the same kDB after one `kdb ingest kdb/papers/2510.13626.pdf`, and `reports/findings.md` (with `findings.pdf` and the row appendix `findings-rows.md`) |
 
 ## Restore and check
 

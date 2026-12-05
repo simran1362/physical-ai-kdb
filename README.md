@@ -49,7 +49,8 @@ The reference run used Ollama 0.40 with `gemma4:12b-it-qat`, `OLLAMA_CONTEXT_LEN
 | `docs/long-papers.md` | how a paper longer than the context is read (stretch) |
 | `scripts/build_library.py` | builds the kDB from the library, oldest paper first, with one commit per paper |
 | `library.yaml` | the 31 papers with their pinned arXiv versions and titles; `ingest_last: 2510.13626` |
-| `reports/findings.md` | the Submission 2 findings report |
+| `reports/findings.md`, `reports/findings.pdf` | the Submission 2 findings report (2 A4 pages) |
+| `reports/findings-rows.md` | its appendix: every row the LIBERO-Plus ingest inserted or changed, with evidence and action |
 
 ## Ingest
 
@@ -149,6 +150,20 @@ lake only with logged actions (UpsertObjects or DeleteObjects with a reason, a d
 | analyses | 6 | 5 standing-query answers (perturbed-results has no rows until LIBERO-Plus is ingested) and 1 answer saved with `ask --save` |
 
 okf-validate and okf-ground: 0 errors, 0 warnings. The question history is `history.sqlite`.
+
+### What Submission 2 adds (one `kdb ingest kdb/papers/2510.13626.pdf`, lake snapshot 349 → 357)
+
+| Table | Before → after | What the ingest wrote |
+|---|---|---|
+| papers | 30 → 31 | LIBERO-Plus (v3) |
+| models | 114 → 118 | OpenVLA-OFT_w, OpenVLA-OFT_m, WorldVLA, RIPT-VLA; π0-FAST's description and class filled in |
+| trained_on | 35 → 36 | OpenVLA-OFT_w fine-tuned on LIBERO (p.16) |
+| results | 1237 → 1805 | 568 from Tables 1, 2 and 10: unperturbed LIBERO and 7 perturbations, per suite; Table 2's +PT row as OpenVLA-OFT_m, variant +PT |
+| contested | 29 → 29 | none: every unperturbed number equals one an older paper reports; perturbed conditions are new |
+| analyses | 6 → 7 | the perturbed-results standing query (558 rows) is new; libero-results now has 977 rows |
+
+Only `kdb/annotated/2510.13626.pdf` changed in `kdb/`; `okf-diff kdb --git submission-1 submission-2` reports 116 pages unchanged.
+okf-validate and okf-ground: 0 errors, 0 warnings. What changed and why: `reports/findings.md`.
 
 
 * Submission 1: `uv run python scripts/build_library.py` (the 30 papers, oldest first), then

@@ -57,7 +57,7 @@ def main(a: int, b: int, rev_a: str, rev_b: str) -> None:
 
     lake = Lake.open(load_config(ROOT / "kdb.toml"))
     con = lake.con
-    print(f"# Findings draft: lake snapshots {a} → {b}, kDB {rev_a[:10]} → {rev_b[:10]}\n")
+    print(f"# Findings draft: lake snapshots {a} → {b}, kDB {rev_a} → {rev_b}\n")
     acts = con.execute('SELECT action_id, action_type, "at", row_edits FROM kdb.action_log ORDER BY "at"').fetchall()
     by_row: dict[tuple[str, str], list[str]] = {}
     snap_time = {s: con.execute("SELECT snapshot_time FROM ducklake_snapshots('lake') WHERE snapshot_id = ?", [s]).fetchone()[0]
