@@ -33,7 +33,7 @@ from .terms import load_terms
 ANALYSIS = "https://kdb.aegean.ai/vla/classes/analysis"
 RESULT_FILTERS = {"task": "tasks", "benchmark": "benchmarks", "suite": "benchmarks", "embodiment": "embodiments",
                   "perturbation": "perturbations"}
-MAX_LISTED = 150
+MAX_LISTED = 2000  # far above the library's size; a longer answer says how many it left out
 
 
 def config_path(toml: Path) -> Path:
@@ -108,6 +108,7 @@ def answer_results(ctx: Context, q: dict) -> tuple[str, list[dict]]:
                 f"perturbation: {L(r['perturbation'])}" if r["perturbation"] else "unperturbed", r["metric"] or "")
 
     rows.sort(key=lambda r: (group(r), -(r["value"] or 0), titles.get(r["model"], ""), r["iri"]))
+    total = len(rows)
     rows = rows[:MAX_LISTED]
     if not rows:
         return "The kDB holds no results row for this query yet.", []
@@ -118,7 +119,8 @@ def answer_results(ctx: Context, q: dict) -> tuple[str, list[dict]]:
             parts.append(f"\n{' / '.join(g[:5])} ({g[5]}):")
             cur = g
         parts.append(f" {titles.get(r['model'], r['model'])} {_num(r['value'])} (arXiv {_paper(r['iri'])});")
-    text = (f"{len(rows)} results rows, grouped by benchmark, suite, embodiment, trials and perturbation; "
+    shown = f"{total} results rows" + (f" (the first {len(rows)} listed)" if total > len(rows) else "")
+    text = (f"{shown}, grouped by benchmark, suite, embodiment, trials and perturbation; "
             "numbers in different groups are not comparable." + "".join(parts))
     return text.strip(), rows
 
@@ -145,6 +147,7 @@ def answer_training(ctx: Context, q: dict) -> tuple[str, list[dict]]:
     rows = _rows(con, "SELECT iri, model, dataset, role, evidence FROM trained_on"
                  + (" WHERE " + " AND ".join(where) if where else ""), args)
     rows.sort(key=lambda r: (titles.get(r["dataset"], ""), titles.get(r["model"], ""), r["iri"]))
+    total = len(rows)
     rows = rows[:MAX_LISTED]
     if not rows:
         return "The kDB holds no trained_on row for this query yet.", []
@@ -152,7 +155,7 @@ def answer_training(ctx: Context, q: dict) -> tuple[str, list[dict]]:
     for r in rows:
         by_ds.setdefault(titles.get(r["dataset"], r["dataset"]), []).append(
             f"{titles.get(r['model'], r['model'])} ({terms.label(r['role'])})")
-    text = f"{len(rows)} trained_on rows." + "".join(f"\n{d}: {', '.join(ms)}." for d, ms in by_ds.items())
+    text = f"{total} trained_on rows" + (f" (the first {len(rows)} listed)." if total > len(rows) else ".") + "".join(f"\n{d}: {', '.join(ms)}." for d, ms in by_ds.items())
     return text, rows
 
 
