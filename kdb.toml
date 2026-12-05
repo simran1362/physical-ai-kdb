@@ -1,0 +1,19 @@
+# The model server. Any OpenAI-compatible server works; at grading time this is pointed at yours.
+# Never write an API key here: api_key_env names the environment variable that holds it.
+base_url = "http://localhost:11434/v1"
+model = "gemma4:12b-it-qat"
+context = 16384                          # the context the server is configured with (OLLAMA_CONTEXT_LENGTH)
+reasoning_effort = "none"
+
+# OpenRouter instead:
+# base_url = "https://openrouter.ai/api/v1"
+# model = "<a model id ending in :free>"
+# context = 32768
+# api_key_env = "OPENROUTER_API_KEY"
+
+[lake]
+# Written by `kdb lake init`. Paths are relative to this file. See kdb.toml.example for RustFS.
+catalog = "lake/catalog.ducklake"
+data_path = "lake/data/"
+team = "simran"
+iri_base = "https://data.aegean.ai/vla/simran/"
