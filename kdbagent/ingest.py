@@ -1,108 +1,1006 @@
-"""ingest <pdf>: read one paper and add what it says to your lake.
+"""ingest <pdf>: read one paper and add what it says to the lake, changing only the rows it affects.
 
-What the starter does: it registers the PDF in the lake's media table with the RegisterMedia
-action, so every row can cite it by its sha256. Then it reads the paper a few pages at a time with
-the extraction agent from kdb-tools, whose output is your typed facts. Every fact is a
-kdb_tools.agent.Quote, so the agent sends back any quote that is not on the page it names. Last,
-it checks the rows you wrote with okf-validate and okf-ground.
+The model reads; the code writes. Two Pydantic AI agents read the paper:
 
-What is yours: better instructions, how pages are chunked, table cells, ontology terms, aliases,
-contested claims, and write_rows, which turns the facts into rows of the VLA tables.
+* The fact agent reads the body of the paper two pages at a time and returns the models, datasets
+  and training links it states, each with a sentence copied from the page. Its output validator
+  looks every quote up with kdb_tools.locate.find_quote (the matcher okf-ground uses), repairs a
+  quote copied with small slips to the exact sentence of the page, checks that each collection
+  method and role is a label of the ontology, and sends back what is still wrong. After the last
+  retry it drops what is still wrong instead of writing it.
+* The table agent reads one results table at a time, as cells with their columns and rows, and says
+  what each column is (suite, task, robot, perturbation, metric) and which model each row reports.
+  The numbers themselves never pass through the model: the code takes each value from its cell, with
+  the cell's box, so a value is always the one printed in that table, row and column.
+
+The code then merges the facts into rows: one row per paper, model and dataset, linked to the rows
+the lake already has by name and alias; a trained_on row per training link; a results row per cell,
+with its conditions as Term IRIs; and a contested row when the new paper reports a different number
+for the same model under the same conditions as an older paper. It highlights every quote and value
+in the annotated copy, registers the copy, and writes the rows with UpsertObjects, a dry run first.
+A row the paper does not affect is not written; an existing row gets a patch with only what changed.
 """
 
 from __future__ import annotations
 
+import os
+
+os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
+
+import json
+import re
+import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
 
+import yaml
 from kdb_tools import guard
-from kdb_tools.actions import Context
-from kdb_tools.actions.objects import RegisterMedia
-from kdb_tools.agent import Chunk, Quote, extraction_agent, pdf_chunks
+from kdb_tools.actions import Context, Failed
+from kdb_tools.actions.objects import RegisterMedia, UpsertObjects
+from kdb_tools.agent import Quote
 from kdb_tools.media import sha256_of
 from kdb_tools.tools import Checked, KdbTools
+from kdb_tools.validate import normalize_name
 from pydantic import BaseModel, Field
-from pydantic_ai import Agent
+from pydantic_ai import Agent, ModelRetry, NativeOutput, RunContext
+
+from . import pdfread
+from .entities import Entity, Registry, clean_name, slug
+from .evidence import Evidence
+from .terms import Terms, load_terms
+
+VLA = "https://kdb.aegean.ai/vla/classes/"
+CLASS = {"paper": VLA + "paper", "model": VLA + "model", "dataset": VLA + "dataset", "trained_on": VLA + "trained-on",
+         "result": VLA + "result", "contested": VLA + "contested"}
+TABLE_OF = {"paper": "papers", "model": "models", "dataset": "datasets", "trained_on": "trained_on",
+            "result": "results", "contested": "contested"}
+VLA_TERM = "https://kdb.aegean.ai/robotics/models/vision-language-action-model"
+ROBOTICS = "https://kdb.aegean.ai/robotics/"
+BENCHMARK_WORDS = re.compile(r"LIBERO|SIMPLER|Simpler|CALVIN|Calvin|Google Robot|WidowX|Visual Matching|"
+                             r"Variant Aggregation|ABC\s*→|ABCD|Spatial|LIBERO-Plus", re.I)
+REFERENCES = re.compile(r"^\s*(?:[IVX]+\.?\s*|\d+\.?\s*)?(References|REFERENCES|Bibliography)\s*$", re.M)
+DEFAULT_EMBODIMENT = {"libero": "franka-panda", "calvin": "franka-panda"}
+LIBERO_TASK = {"libero-spatial": "tasks/pick-and-place", "libero-object": "tasks/pick-and-place",
+               "libero-goal": "tasks/manipulation", "libero-long": "tasks/long-horizon-manipulation",
+               "libero-90": "tasks/manipulation", "libero": "tasks/manipulation"}
+FACT_PAGES = 3  # pages per fact chunk
+MAX_TABLES = 8  # results tables read per paper
+MAX_BODY = 9  # pages read for facts: the body, where a paper states its models, data and training
+DATA_WORDS = re.compile(r"data|episode|demonstration|trajector|recording|collected|samples|hours of|robot|tasks", re.I)
+TRAIN_WORDS = re.compile(r"train|fine-?tun|finetun|co-?fine|pre-?train|learn|distill|adapt|mixture|initiali|"
+                         r"leverag|built on|using", re.I)
+COLLECTION_WORDS = {
+    "teleoperation": r"teleop|tele-op|remote(ly)? control|VR|virtual reality|spacemouse|space mouse|joystick|puppet|leader",
+    "human-collected": r"human|operator|demonstrat|collected by|annotat|crowd",
+    "scripted-policy": r"script|heuristic|motion plan|planner|hand-?(designed|crafted|coded)",
+    "programmatically-generated": r"generat|procedur|automatic|synthes|programmatic",
+    "simulated": r"simulat|sim\b|virtual|render|synthetic",
+    "simulated-teleoperation": r"simulat|teleop",
+    "pooled": r"pool|aggregat|union|merg|consolidat|combin(e|es|ed|ing) [^.]{0,40}(data|datasets|sources)|collection of [^.]{0,30}(datasets|sources)|from [^.]{0,20}(datasets|sources|institutions|labs)",
+    "cross-embodiment-pooling": r"(embodiments|robot types|different robots|robot platforms|robots)[^.]{0,80}(pool|aggregat|combin|collect|merg|unif|across|from)|(pool|aggregat|combin|collect|merg|unif)[^.]{0,80}(embodiments|robot types|different robots|robot platforms|robots)",
+}
 
 
-class Fact(Quote):
-    entity: str = Field(description="the model, dataset or benchmark the sentence is about, named as the paper names it")
-    kind: Literal["model", "dataset", "benchmark"]
-    sentence: str = Field(description="one sentence in your own words that the quote supports")
+def log(msg: str) -> None:
+    print(f"[{time.strftime('%H:%M:%S')}] {msg}", file=sys.stderr, flush=True)
+
+
+# ---------------------------------------------------------------------------------------------
+# what the model returns
+# ---------------------------------------------------------------------------------------------
+
+class ModelFact(Quote):
+    name: str = Field(description="the model's name as the paper writes it, such as OpenVLA, π0 or Octo-Base")
+    aliases: list[str] = Field(default_factory=list, description="other names the pages use for the same model")
+    is_vla: bool = Field(default=False, description="true only if the pages call it a vision-language-action (VLA) model")
+    presented_here: bool = Field(default=False, description="true if this paper introduces the model")
+    description: str = Field(description="one sentence in your own words that the quote supports")
+
+
+class DatasetFact(Quote):
+    name: str = Field(description="the dataset's name as the paper writes it, such as Open X-Embodiment or BridgeData V2")
+    aliases: list[str] = Field(default_factory=list, description="other names the pages use for the same dataset")
+    collection: list[str] = Field(default_factory=list, description="how its data was collected: labels from COLLECTION")
+    collection_quote: str = Field(default="", description="a sentence copied word for word from the same page that says how the data was collected; empty when the quote already says it")
+    presented_here: bool = Field(default=False, description="true if this paper introduces the dataset")
+    description: str = Field(description="one sentence in your own words that the quote supports")
+
+
+class TrainingFact(Quote):
+    model: str = Field(description="the model that was trained")
+    dataset: str = Field(description="the dataset it was trained on")
+    role: str = Field(description="the role the dataset played: one label from ROLE")
 
 
 class ChunkFacts(BaseModel):
-    facts: list[Fact] = Field(default_factory=list)
+    models: list[ModelFact] = Field(default_factory=list)
+    datasets: list[DatasetFact] = Field(default_factory=list)
+    training: list[TrainingFact] = Field(default_factory=list)
 
 
-INSTRUCTIONS = (
-    "You read pages of a research paper about vision-language-action robot models and return facts about the "
-    "models, datasets and benchmarks it describes. Every quote must be one sentence copied word for word from the "
-    "page you name."
-)  # yours to improve
+class TrialsFact(Quote):
+    trials: int = Field(description="the number of trials behind each number of a column, as the quote states it")
 
+
+class ColumnRead(BaseModel):
+    col: str = Field(description="the column id, such as c1")
+    keep: bool = Field(description="true only for a column of benchmark scores of models")
+    suite: str = Field(default="", description="the SUITE label this column reports on")
+    task: str = Field(default="", description="the TASK label of what the robot does in this column")
+    embodiment: str = Field(default="", description="the ROBOT label of the robot evaluated")
+    perturbation: str = Field(default="", description="a PERTURBATION label, or empty when the column is unperturbed")
+    metric: str = Field(default="success rate (%)", description="what the numbers measure, such as success rate (%) or average length")
+    what: str = Field(default="", description="the column header in a few words, such as Pick Coke Can or Average")
+
+
+class RowRead(BaseModel):
+    row: str = Field(description="the row id, such as r1")
+    model: str = Field(description="the model whose scores the row reports; empty when the row is not a model")
+    variant: str = Field(default="", description="what sets this row apart from the model's standard setup; empty for the standard model")
+
+
+class TableRead(BaseModel):
+    results_table: bool = Field(description="true when the table reports scores of models on LIBERO, SIMPLER, CALVIN or LIBERO-Plus")
+    columns: list[ColumnRead] = Field(default_factory=list)
+    rows: list[RowRead] = Field(default_factory=list)
+    trials: TrialsFact | None = Field(default=None, description="the sentence that says how many trials stand behind each number, if the paper says so")
+
+
+FACT_INSTRUCTIONS = """\
+You read pages of a research paper about robot learning and vision-language-action (VLA) models, and you extract facts for a knowledge base whose every claim must be checkable against the paper.
+
+Return three lists:
+- models: robot policies and models that the pages describe (the paper's own model first, then models it describes in a sentence). name: as written, without citation brackets. aliases: other names the pages use for the same model (only names written on the pages). is_vla: true only if the pages say it is a vision-language-action model. presented_here: true only if this paper introduces it. description: one sentence in your own words saying what kind of model it is and how it works (not how well it scores). quote and page: one sentence copied word for word from that page that names the model and supports the description.
+- datasets: collections of robot data (demonstrations, episodes, trajectories) that the pages describe. A robot, a simulator, a benchmark or a model is not a dataset. name, aliases, description (what the data is), quote and page (a sentence that names the dataset). collection: one or more labels from COLLECTION that say how the data was collected. collection_quote: the sentence of the same page that says how it was collected, if the quote does not say it.
+- training: each statement that a model was pretrained, trained, fine-tuned or co-trained on a dataset: model, dataset, role (one label from ROLE), and the quote and page; the quote must name the dataset and say the model was trained on it.
+
+Rules:
+- A quote is copied exactly, character for character, from one page, inside one column of text. It is one sentence or a clause of one, at most 35 words; never join text from two places. Do not quote table rows, figure labels or captions of figures.
+- Only state what the pages say. Leave a list empty rather than guess. Give at most 4 models, 3 datasets and 5 training links: the most important ones.
+- Benchmarks (LIBERO, CALVIN, SIMPLER) are not datasets, unless the pages say a model was trained on their demonstrations; then name the dataset, such as "LIBERO-90" or "CALVIN".
+- When a model or dataset is the same as one in KNOWN, write its name exactly as KNOWN lists it.
+"""
+
+TABLE_INSTRUCTIONS = """\
+You read one table of a robot-learning paper, given as cells with column ids (c1, c2, ...) and row ids (r1, r2, ...), and you say what each column and row means, so that code can file each number as a result with its conditions. You never copy numbers; the code takes them from the cells.
+
+results_table is true only when the table reports scores of models on a simulation benchmark: LIBERO (suites Spatial, Object, Goal, Long = LIBERO-10, LIBERO-90), SIMPLER = SimplerEnv (setups Visual Matching and Variant Aggregation, on the Google Robot or the WidowX), CALVIN (splits ABC→D, ABCD→D, D→D) or LIBERO-Plus. Tables of real-robot experiments, latency, hyperparameters or data are not results tables: return results_table false with no columns and rows.
+
+For every column give keep. keep is false for a column that is not a score of a model (rank, latency, parameters, standard deviation, number of trials) and for a column whose meaning you cannot tell for sure. For each kept column give:
+- suite: one SUITE label. A column that averages over all suites of a benchmark has the benchmark itself as its suite (LIBERO, SIMPLER, CALVIN). For SIMPLER give Visual Matching or Variant Aggregation as the header says; WidowX columns are Visual Matching.
+- task: one TASK label for what the robot does in that column.
+- embodiment: one ROBOT label for the robot evaluated (LIBERO and CALVIN use the Franka Emika Panda).
+- perturbation: one PERTURBATION label when the column measures a perturbed condition, else empty.
+- metric: "success rate (%)" for success rates; for CALVIN columns 1-5 "success rate of completing N tasks in a row" with N; "average length" for Avg. Len.
+- what: the column header in a few words.
+
+For every row give model: the model whose scores the row reports, written without citation brackets and without words such as (fine-tuned), (scratch) or (ours). Resolve "Ours", "Our model" or a row of the paper's own method to the paper's own model named in the prompt. Use a name from KNOWN MODELS when the row is that model. Give model "" for a row that is not one model (a heading, an empty label, an average over models). variant: what sets this row apart from the model's standard setup in this paper, such as "zero-shot", "w/o wrist camera" or "third-person image only"; "" for the standard model. When the same model appears in several rows, give each row a different variant taken from its label or its section heading.
+
+trials: if a sentence on the page, such as the caption, says how many trials stand behind each number, give that sentence copied exactly with its page and the number; else null.
+"""
+
+
+@dataclass
+class ChunkDeps:
+    evidence: Evidence
+    pages: list[int]
+    terms: Terms
+
+
+@dataclass
+class TableDeps:
+    evidence: Evidence
+    table: pdfread.Table
+    terms: Terms
+
+
+def names_in(quote: str, names: list[str]) -> bool:
+    """Whether the quote writes one of the names (compared without case, spaces or punctuation)."""
+    q = normalize_name(quote)
+    for n in names:
+        k = normalize_name(clean_name(n or ""))
+        if len(k) >= 2 and k in q:
+            return True
+    return False
+
+
+def collection_supported(terms: Terms, label: str, text: str) -> bool:
+    """Whether the text says the data was collected the way a COLLECTION label says."""
+    iri = terms.resolve(label, "collection", "datasets")
+    if iri is None:
+        return False
+    pat = COLLECTION_WORDS.get(iri.rsplit("/", 1)[-1])
+    return True if pat is None else bool(re.search(pat, text, re.I))
+
+
+ROLE_WORDS = {
+    "fine-tuning": r"fine-?tun|finetun|adapt|post-train",
+    "lora-fine-tuning": r"lora|low-rank",
+    "co-training": r"co-?train|jointly|together with|mixture|mix of|alongside",
+    "web-data-co-fine-tuning": r"co-?fine-?tun|web|internet|vision-language data|vqa",
+    "pretraining": r"pre-?train|train",
+    "cross-embodiment-pretraining": r"pre-?train|train",
+}
+
+
+def role_supported(terms: Terms, label: str, quote: str) -> str | None:
+    """The ROLE label a training quote supports: the label given when the quote says so; pretraining when the
+    quote only says the model was trained (not fine-tuned) on the data; None when nothing fits."""
+    iri = terms.resolve(label, "roles", "datasets")
+    if iri is None:
+        return None
+    key = iri.rsplit("/", 1)[-1]
+    if re.search(ROLE_WORDS.get(key, "."), quote, re.I):
+        return label
+    if key in ("fine-tuning", "lora-fine-tuning", "co-training", "web-data-co-fine-tuning") and             re.search(r"pre-?train|\btrain(ed|s|ing)?\b", quote, re.I) and not re.search(ROLE_WORDS["fine-tuning"], quote, re.I):
+        return "pretraining"
+    return None
+
+
+GENERIC_VARIANT = re.compile(r"\b(fine-?tuned|finetuned|fine tuned|from scratch|scratch|ours|our|reproduced|"
+                             r"re-?implemented|reported|official|pretrained|pre-trained|standard|default|base)\b", re.I)
+
+
+def _retrying(ctx: RunContext) -> bool:
+    """Whether the model gets another try; on the last one, bad items are dropped instead."""
+    max_r = ctx.max_retries if isinstance(ctx.max_retries, int) else 2
+    return ctx.retry < max_r
+
+
+def check_quote(ev: Evidence, pages: list[int], q: Quote) -> str | None:
+    """None when the quote is on its page (repairing small slips in place); else what is wrong."""
+    if q.page not in pages:
+        return f"page {q.page} is not one of the pages you were given ({pages}): {q.quote!r}"
+    if ev.locate(q.page, q.quote):
+        return None
+    fixed = ev.repair(q.page, q.quote)
+    if fixed:
+        q.quote = fixed
+        return None
+    other = [p for p in ev.elsewhere(q.page, q.quote) if p in pages]
+    if other:
+        q.page = other[0]
+        return None
+    return f"page {q.page}: {q.quote[:160]!r} is not on that page word for word (or it joins two columns)"
+
+
+def make_fact_agent(model, settings: dict | None = None, retries: int = 2) -> Agent[ChunkDeps, ChunkFacts]:
+    agent = Agent(model, deps_type=ChunkDeps, output_type=NativeOutput(ChunkFacts), instructions=FACT_INSTRUCTIONS,
+                  retries=retries, model_settings=settings or None)
+
+    @agent.output_validator
+    def facts_are_in_the_paper(ctx: RunContext[ChunkDeps], out: ChunkFacts) -> ChunkFacts:
+        ev, pages, terms = ctx.deps.evidence, ctx.deps.pages, ctx.deps.terms
+        problems, keep_m, keep_d, keep_t = [], [], [], []
+        for m in out.models:
+            why = check_quote(ev, pages, m) if clean_name(m.name) else "a model needs a name"
+            if why is None and not names_in(m.quote, [m.name, *m.aliases]):
+                why = f"the quote {m.quote[:100]!r} does not name the model"
+            (problems.append(f"model {m.name}: {why}") if why else keep_m.append(m))
+        for d in out.datasets:
+            why = check_quote(ev, pages, d) if clean_name(d.name) else "a dataset needs a name"
+            if why is None and not names_in(d.quote, [d.name, *d.aliases]):
+                why = f"the quote {d.quote[:100]!r} does not name the dataset"
+            if why is None and not DATA_WORDS.search(d.quote + " " + d.collection_quote + " " + d.description):
+                why = "the quote does not say this is a collection of robot data; a robot, simulator or benchmark is not a dataset"
+            if why is None:
+                bad = [c for c in d.collection if not terms.resolve(c, "collection", "datasets")]
+                if bad or not d.collection:
+                    why = (f"collection {bad} is not a COLLECTION label" if bad else "give at least one COLLECTION label")
+            if why is None and d.collection_quote.strip():
+                cq = Quote(quote=d.collection_quote, page=d.page)
+                if check_quote(ev, pages, cq) is None:
+                    d.collection_quote = cq.quote if cq.page == d.page else ""
+                else:
+                    d.collection_quote = ""
+            if why is None:
+                text = d.quote + " " + d.collection_quote
+                ok = [c for c in d.collection if collection_supported(terms, c, text)]
+                if not ok:
+                    why = (f"neither the quote nor the collection_quote says the data was collected by {d.collection}; "
+                           "give the sentence of the page that says how it was collected")
+                else:
+                    d.collection = ok
+            (problems.append(f"dataset {d.name}: {why}") if why else keep_d.append(d))
+        for t in out.training:
+            why = check_quote(ev, pages, t)
+            if why is None and not terms.resolve(t.role, "roles", "datasets"):
+                why = f"role {t.role!r} is not a ROLE label"
+            if why is None and not names_in(t.quote, [t.dataset]):
+                why = f"the quote does not name the dataset {t.dataset!r}"
+            if why is None and not TRAIN_WORDS.search(t.quote):
+                why = "the quote does not say the model was trained on the dataset"
+            if why is None:
+                fixed = role_supported(terms, t.role, t.quote)
+                if fixed is None:
+                    why = f"the quote does not say the dataset was used for {t.role}"
+                else:
+                    t.role = fixed
+            (problems.append(f"training {t.model} on {t.dataset}: {why}") if why else keep_t.append(t))
+        if problems and _retrying(ctx):
+            raise ModelRetry("Fix or drop these items and return all three lists again:\n- " + "\n- ".join(problems))
+        return ChunkFacts(models=keep_m, datasets=keep_d, training=keep_t)
+
+    return agent
+
+
+def resolve_column(terms: Terms, c: ColumnRead) -> tuple[dict | None, str | None]:
+    """The condition IRIs of a kept column, or why they cannot be found."""
+    suite = terms.resolve(c.suite, "benchmarks", "robotics")
+    if suite is None:
+        return None, f"column {c.col}: suite {c.suite!r} is not a SUITE label"
+    top = terms.top(suite)
+    top_slug = top.rsplit("/", 1)[-1]
+    suite_slug = suite.rsplit("/", 1)[-1]
+    task = None
+    if top_slug == "libero" and suite_slug in LIBERO_TASK and not c.perturbation:
+        task = ROBOTICS + LIBERO_TASK[suite_slug]
+    elif top_slug == "calvin":
+        task = ROBOTICS + "tasks/long-horizon-manipulation"
+    else:
+        task = terms.resolve(c.task, "tasks", "robotics")
+    if task is None:
+        return None, f"column {c.col}: task {c.task!r} is not a TASK label"
+    if top_slug in DEFAULT_EMBODIMENT:
+        emb = ROBOTICS + "embodiments/" + DEFAULT_EMBODIMENT[top_slug]
+    else:
+        emb = terms.resolve(c.embodiment, "embodiments", "robotics")
+    if emb is None:
+        return None, f"column {c.col}: embodiment {c.embodiment!r} is not a ROBOT label"
+    pert = None
+    if c.perturbation.strip() and c.perturbation.strip().lower() not in ("none", "no", "clean", "original", "n/a"):
+        pert = terms.resolve(c.perturbation, "perturbations", "robotics")
+        if pert is None:
+            return None, f"column {c.col}: perturbation {c.perturbation!r} is not a PERTURBATION label"
+    return {"benchmark": top, "suite": suite, "task": task, "embodiment": emb, "perturbation": pert}, None
+
+
+def make_table_agent(model, settings: dict | None = None, retries: int = 2) -> Agent[TableDeps, TableRead]:
+    agent = Agent(model, deps_type=TableDeps, output_type=NativeOutput(TableRead), instructions=TABLE_INSTRUCTIONS,
+                  retries=retries, model_settings=settings or None)
+
+    @agent.output_validator
+    def table_reading_is_usable(ctx: RunContext[TableDeps], out: TableRead) -> TableRead:
+        t, terms, ev = ctx.deps.table, ctx.deps.terms, ctx.deps.evidence
+        if not out.results_table:
+            return TableRead(results_table=False)
+        problems = []
+        cols, rows = [], []
+        for c in out.columns:
+            if c.col not in t.columns:
+                problems.append(f"there is no column {c.col}; the columns are {', '.join(t.columns)}")
+                continue
+            if not c.keep:
+                continue
+            _, why = resolve_column(terms, c)
+            (problems.append(why) if why else cols.append(c))
+        ids = {r.rid for r in t.numeric_rows()}
+        seen: dict[tuple[str, str], str] = {}
+        for r in out.rows:
+            if r.row not in ids:
+                problems.append(f"there is no row {r.row}")
+                continue
+            name = clean_name(r.model)
+            if not name:
+                continue
+            key = (normalize_name(name), normalize_name(r.variant))
+            if key in seen:
+                problems.append(f"rows {seen[key]} and {r.row} both say model {name!r} with variant {r.variant!r}; "
+                                "give each a different variant from its label or section heading")
+                continue
+            seen[key] = r.row
+            rows.append(r)
+        trials = out.trials
+        if trials is not None:
+            pages = [p for p in (t.page - 1, t.page, t.page + 1) if 1 <= p <= ev.pages]
+            why = check_quote(ev, pages, trials)
+            digits = re.sub(r"[,\s]", "", trials.quote)
+            if why or str(trials.trials) not in digits or trials.trials <= 0:
+                if why and _retrying(ctx):
+                    problems.append(f"trials: {why}")
+                trials = None
+        if problems and _retrying(ctx):
+            raise ModelRetry("Fix these and return the whole reading again:\n- " + "\n- ".join(problems))
+        return TableRead(results_table=True, columns=cols, rows=rows, trials=trials)
+
+    return agent
+
+
+# ---------------------------------------------------------------------------------------------
+# the paper
+# ---------------------------------------------------------------------------------------------
 
 @dataclass
 class Paper:
     """The paper being ingested, as the lake knows it."""
 
     pdf: Path
-    sha256: str  # its key in kdb.media; every MediaRef that cites the paper names it
+    sha256: str
 
     @property
     def arxiv_id(self) -> str:
-        return self.pdf.stem  # the library keeps each paper as papers/<arxiv-id>.pdf
+        return self.pdf.stem
 
 
 @dataclass
 class Ingested:
     paper: Paper
-    facts: list[Fact]
-    rows: list[str]  # what write_rows wrote, each as <table>/<iri>
-    checked: Checked = field(default_factory=Checked)  # okf-validate and okf-ground on those rows only
-
-
-def make_agent(model, root: Path | None = None, settings: dict | None = None) -> Agent[Chunk, ChunkFacts]:
-    """The chunk agent. Given the kDB root, it can also call find_quote, find_value, find_cell and check_pages
-    from kdb-tools, so it can look a quote up before it answers instead of being sent back."""
-    return extraction_agent(model, ChunkFacts, INSTRUCTIONS, root=root, settings=settings)
-
-
-def extract(agent: Agent[Chunk, ChunkFacts], pdf: Path, pages: list[int], prompt: str) -> ChunkFacts:
-    return agent.run_sync(prompt, deps=Chunk(pdf, pages)).output
+    facts: list
+    rows: list[str]
+    checked: Checked = field(default_factory=Checked)
+    usage: dict = field(default_factory=dict)
 
 
 def register(ctx: Context, pdf: Path, origin: str | None = None) -> Paper:
-    """The PDF in kdb.media. Registering the same file again changes nothing."""
     pdf = Path(pdf).absolute()
     RegisterMedia().submit(ctx, {"path": str(pdf), "origin": origin or f"https://arxiv.org/abs/{pdf.stem}"})
     return Paper(pdf, sha256_of(pdf.read_bytes()))
 
 
-def ingest(ctx: Context, pdf: Path, agent: Agent[Chunk, ChunkFacts], context: int, pages_per_chunk: int = 3,
-           origin: str | None = None) -> Ingested:
-    paper = register(ctx, pdf, origin)
-    facts: list[Fact] = []
-    for chunk, prompt in pdf_chunks(paper.pdf, pages_per_chunk):
-        guard.check(prompt, context)
-        facts += extract(agent, paper.pdf, chunk.pages, prompt).facts
-    rows = write_rows(ctx, paper, facts)
-    return Ingested(paper, facts, rows, check(ctx, rows))
+def library_entry(root: Path, arxiv_id: str) -> dict:
+    for cand in (root.parent / "library.yaml", root / "library.yaml"):
+        if cand.is_file():
+            data = yaml.safe_load(cand.read_text(encoding="utf-8")) or {}
+            return dict((data.get("papers") or {}).get(arxiv_id) or {})
+    return {}
+
+
+def body_pages(pages: list[tuple[int, str, list]]) -> list[int]:
+    """The pages before the references, where the paper states its claims."""
+    out = []
+    for n, text, _ in pages:
+        m = REFERENCES.search(text)
+        out.append(n)
+        if m and n > 2:
+            break  # the references start on this page; the text before them still counts
+    return out[:MAX_BODY]
+
+
+class Usage:
+    def __init__(self):
+        self.requests = self.input = self.output = 0
+
+    def add(self, result) -> None:
+        u = result.usage() if callable(result.usage) else result.usage
+        self.requests += u.requests
+        self.input += u.input_tokens or 0
+        self.output += u.output_tokens or 0
+
+    def as_dict(self) -> dict:
+        return {"requests": self.requests, "input_tokens": self.input, "output_tokens": self.output}
+
+
+def _run(agent: Agent, prompt: str, instructions: str, deps, context: int, usage: Usage, what: str):
+    """Run an agent on one prompt after checking that the prompt fits the context, and warn when the
+    server reports far fewer prompt tokens than were sent, which means it cut the prompt."""
+    sent = guard.estimate(prompt) + guard.estimate(instructions) + 600  # the output schema
+    guard.check(prompt + instructions, context)
+    t0 = time.time()
+    try:
+        result = agent.run_sync(prompt, deps=deps)
+    except Exception as e:  # a model that fails on one chunk must not stop the paper
+        log(f"  {what}: the model run failed ({type(e).__name__}: {str(e)[:200]}); skipped")
+        return None
+    usage.add(result)
+    first = next((m for m in result.all_messages() if getattr(m, "usage", None) and m.usage.input_tokens), None)
+    if first is not None and first.usage.input_tokens < 0.5 * sent:
+        log(f"  WARNING {what}: sent about {sent} tokens but the server read {first.usage.input_tokens}; "
+            "the prompt was probably cut")
+    u = result.usage() if callable(result.usage) else result.usage
+    log(f"  {what}: {time.time() - t0:.0f}s, {u.requests} request(s), {u.input_tokens} in, {u.output_tokens} out")
+    return result.output
+
+
+def known_block(reg: Registry, kind: str, limit: int = 120) -> str:
+    names = sorted({e.title for e in reg.entities.values() if e.kind == kind}, key=str.lower)
+    return ", ".join(names[:limit]) or "(none yet)"
+
+
+def read_facts(agent, ev: Evidence, pages: list[tuple[int, str, list]], body: list[int], title: str, reg: Registry,
+               terms: Terms, context: int, usage: Usage) -> list[ChunkFacts]:
+    texts = {n: text for n, text, _ in pages}
+    head = (f"PAPER: {title} (arXiv {ev.pdf.stem})\n"
+            f"KNOWN MODELS: {known_block(reg, 'model')}\n"
+            f"KNOWN DATASETS: {known_block(reg, 'dataset')}\n"
+            f"COLLECTION labels:\n{terms.menu('collection', 'datasets')}\n"
+            f"ROLE labels:\n{terms.menu('roles', 'datasets')}\n\n")
+    out = []
+    for i in range(0, len(body), FACT_PAGES):
+        chunk = body[i:i + FACT_PAGES]
+        text = "\n".join(f"=== page {n} ===\n{texts[n]}" for n in chunk)
+        prompt = head + text
+        while guard.estimate(prompt + FACT_INSTRUCTIONS) > context * guard.SHARE * 0.8 and len(text) > 2000:
+            text = text[: int(len(text) * 0.85)]
+            prompt = head + text
+        got = _run(agent, prompt, FACT_INSTRUCTIONS, ChunkDeps(ev, chunk, terms), context, usage,
+                   f"facts p{chunk[0]}-{chunk[-1]}")
+        if got is not None:
+            out.append(got)
+    return out
+
+
+def candidate_tables(pages: list[tuple[int, str, list]]) -> list[pdfread.Table]:
+    out = []
+    for _, _, tables in pages:
+        for t in tables:
+            blob = " ".join([t.caption, *t.header_lines, *t.columns.values(), *(r.label for r in t.rows)])
+            if not BENCHMARK_WORDS.search(blob):
+                continue
+            if len(t.numeric_rows()) < 2 or not any(r.label.strip() for r in t.numeric_rows()):
+                continue
+            out.append(t)
+    return out[:MAX_TABLES]
+
+
+def read_tables(agent, ev: Evidence, tables: list[pdfread.Table], title: str, own: list[str], reg: Registry,
+                terms: Terms, context: int, usage: Usage) -> list[tuple[pdfread.Table, TableRead]]:
+    menus = (f"SUITE labels:\n{terms.menu('benchmarks', 'robotics')}\n"
+             f"TASK labels:\n{terms.menu('tasks', 'robotics')}\n"
+             f"ROBOT labels:\n{terms.menu('embodiments', 'robotics')}\n"
+             f"PERTURBATION labels:\n{terms.menu('perturbations', 'robotics')}\n")
+    out = []
+    own_txt = ", ".join(own) or 'none (this paper presents no model of its own; give model "" for a row named Ours)'
+    for t in tables:
+        prompt = (f"PAPER: {title} (arXiv {ev.pdf.stem}). The paper's own model: {own_txt}.\n"
+                  f"KNOWN MODELS: {known_block(reg, 'model')}\n{menus}\n{t.render()}\n")
+        if guard.estimate(prompt + TABLE_INSTRUCTIONS) > context * guard.SHARE * 0.7:
+            log(f"  table {t.tid}: too large for one prompt; skipped")
+            continue
+        got = _run(agent, prompt, TABLE_INSTRUCTIONS, TableDeps(ev, t, terms), context, usage,
+                   f"table {t.tid} ({t.label or 'no caption'})")
+        if got is not None and got.results_table:
+            out.append((t, got))
+    return out
+
+
+# ---------------------------------------------------------------------------------------------
+# merging facts into rows
+# ---------------------------------------------------------------------------------------------
+
+ROMAN = {"I": 1, "V": 5, "X": 10, "L": 50, "C": 100}
+
+
+def roman(s: str) -> int | None:
+    if not s or any(c not in ROMAN for c in s):
+        return None
+    total = 0
+    for a, b in zip(s, s[1:] + " "):
+        v = ROMAN[a]
+        total += -v if b in ROMAN and ROMAN[b] > v else v
+    return total
+
+
+def table_slug(t: pdfread.Table) -> str:
+    if t.label:
+        num = t.label.split()[-1].rstrip(".:")
+        r = roman(num)
+        return f"table-{r if r else slug(num)}" + (f"-part-{t.part}" if t.part > 1 else "")
+    return t.tid
+
+
+@dataclass
+class Rows:
+    """The rows one ingest writes, by class, keyed by IRI."""
+
+    by_class: dict[str, dict[str, dict]] = field(default_factory=lambda: {k: {} for k in CLASS})
+
+    def put(self, kind: str, row: dict) -> None:
+        cur = self.by_class[kind].get(row["iri"])
+        if cur is None:
+            self.by_class[kind][row["iri"]] = row
+        else:
+            cur.update({k: v for k, v in row.items() if v is not None})
+
+
+def norm_text(s: str) -> str:
+    return re.sub(r"\s+", " ", s).strip().lower()
+
+
+def _alias_ok(alias: str, paper_text: str) -> bool:
+    k = normalize_name(alias)
+    return len(k) >= 2 and k in paper_text
+
+
+def build_rows(ctx: Context, paper: Paper, ev: Evidence, terms: Terms, reg: Registry, facts: list[ChunkFacts],
+               readings: list[tuple[pdfread.Table, TableRead]], title: str, version: str, paper_text: str) -> Rows:
+    rows = Rows()
+    arxiv = paper.arxiv_id
+    paper_iri = ctx.iri_base + f"papers/{arxiv}"
+    rows.put("paper", {"iri": paper_iri, "title": title, "arxiv_id": arxiv, "version": version, "media": paper.sha256})
+    if reg.find(title) is None and reg.taken(title) is None:
+        reg._add(Entity("paper", paper_iri, title, [], None))
+
+    def entity(kind: str, name: str) -> Entity | None:
+        name = clean_name(name)
+        e = reg.find(name, kind)
+        if e is not None:
+            return e
+        if reg.taken(name) is not None and reg.taken(name).kind != kind:
+            other = reg.find(name + (" model" if kind == "model" else " dataset"), kind)
+            if other is not None:
+                return other
+        return reg.new(kind, name)
+
+    def touch(e: Entity, **cols) -> None:
+        """Columns to set on an entity's row: all of them for a new row, only missing ones for a stored row."""
+        for k, v in cols.items():
+            if v in (None, "", []):
+                continue
+            if e.stored is None:
+                e.patch.setdefault(k, v)
+            elif e.stored.get(k) in (None, "", []) and k not in e.patch:
+                e.patch[k] = v
+
+    # models and datasets stated in sentences
+    for chunk in facts:
+        for m in chunk.models:
+            e = entity("model", m.name)
+            if e is None:
+                continue
+            ref = ev.quote_ref(m.page, m.quote, f"model {e.title}") if (e.stored is None or not e.stored.get("evidence")) and "evidence" not in e.patch else None
+            if ref is not None:
+                touch(e, description=m.description.strip(), evidence=[ref])
+            if m.is_vla:
+                touch(e, model_class=VLA_TERM)
+            for a in [m.name, *m.aliases]:
+                if normalize_name(clean_name(a)) != normalize_name(e.title) and _alias_ok(clean_name(a), paper_text):
+                    reg.add_alias(e, a)
+        for d in chunk.datasets:
+            e = entity("dataset", d.name)
+            if e is None:
+                continue
+            coll = [terms.resolve(c, "collection", "datasets") for c in d.collection]
+            coll = list(dict.fromkeys(c for c in coll if c))
+            if e.stored is None and not coll:
+                continue
+            ref = ev.quote_ref(d.page, d.quote, f"dataset {e.title}") if (e.stored is None or not e.stored.get("evidence")) and "evidence" not in e.patch else None
+            if ref is not None:
+                refs = [ref]
+                if d.collection_quote.strip() and norm_text(d.collection_quote) != norm_text(d.quote):
+                    cref = ev.quote_ref(d.page, d.collection_quote, f"dataset {e.title}: how it was collected")
+                    if cref is not None:
+                        refs.append(cref)
+                touch(e, description=d.description.strip(), evidence=refs)
+            touch(e, collection=coll)
+            for a in [d.name, *d.aliases]:
+                if normalize_name(clean_name(a)) != normalize_name(e.title) and _alias_ok(clean_name(a), paper_text):
+                    reg.add_alias(e, a)
+
+    # training links
+    for chunk in facts:
+        for t in chunk.training:
+            m = entity("model", t.model)
+            d = reg.find(t.dataset, "dataset")
+            if d is None:
+                d = entity("dataset", t.dataset)
+                if d is not None and d.stored is None and not d.patch.get("collection"):
+                    # A dataset named only in a training sentence: its collection is unknown, so no row.
+                    reg.entities.pop(d.iri, None)
+                    reg.index = {k: v for k, v in reg.index.items() if v != d.iri}
+                    d = None
+            role = terms.resolve(t.role, "roles", "datasets")
+            if m is None or d is None or role is None:
+                continue
+            iri = ctx.iri_base + f"trained-on/{m.iri.rsplit('/', 1)[-1]}/{d.iri.rsplit('/', 1)[-1]}"
+            if iri in rows.by_class["trained_on"] or _exists(ctx, "trained_on", iri):
+                continue
+            ref = ev.quote_ref(t.page, t.quote, f"{m.title} trained on {d.title}")
+            if ref is None:
+                continue
+            rows.put("trained_on", {"iri": iri, "model": m.iri, "dataset": d.iri, "role": role, "evidence": [ref]})
+
+    # results from tables
+    for t, reading in readings:
+        tslug = table_slug(t)
+        caption_ref = None
+        first = re.split(r"(?<=[.])\s", t.caption, maxsplit=1)[0] if t.caption else ""
+        if first and len(first) > 12:
+            caption_ref_box = ev.locate(t.page, first)
+            if caption_ref_box:
+                caption_ref = {"sha256": paper.sha256, "page": t.page, "quote": first, "bbox": caption_ref_box}
+        trials_ref = None
+        if reading.trials is not None:
+            trials_ref = {"sha256": paper.sha256, "page": reading.trials.page, "quote": reading.trials.quote,
+                          "bbox": ev.locate(reading.trials.page, reading.trials.quote)}
+            if trials_ref["bbox"] is None:
+                trials_ref = None
+        by_row = {r.rid: r for r in t.numeric_rows()}
+        col_slugs: dict[str, str] = {}
+        for c in reading.columns:
+            suite_slug = slug(terms.label(terms.resolve(c.suite, "benchmarks", "robotics")))
+            s = slug(c.what) if c.what.strip() else suite_slug
+            if col_key(s) == s and set(s.split("-")) <= COL_NOISE | {"x"}:
+                s = suite_slug  # a header such as "SR (%)" says nothing; the suite names the column
+            if s in col_slugs.values():
+                s = f"{s}-{c.col}"
+            col_slugs[c.col] = s
+        # a variant that only says the model was fine-tuned or trained from scratch is the paper's standard
+        # setup, unless another row of the same model in the table is then the same setup
+        plain: dict[str, str] = {}
+        counts: dict[tuple[str, str], int] = {}
+        for r in reading.rows:
+            v = GENERIC_VARIANT.sub("", r.variant)
+            v = "" if not re.sub(r"[^a-z0-9]", "", v.lower()) else r.variant
+            plain[r.row] = v
+            k = (normalize_name(clean_name(r.model)), normalize_name(v))
+            counts[k] = counts.get(k, 0) + 1
+        for r in reading.rows:
+            if counts[(normalize_name(clean_name(r.model)), normalize_name(plain[r.row]))] == 1:
+                r.variant = plain[r.row]
+        for r in reading.rows:
+            m = entity("model", r.model)
+            if m is None or r.row not in by_row:
+                continue
+            row = by_row[r.row]
+            if m.stored is None and "evidence" not in m.patch and names_in(row.label, [m.title, r.model]):
+                # a model named only in a table: its evidence is its name as the table prints it
+                for text in dict.fromkeys([row.label.strip(), clean_name(row.label)]):
+                    lref = ev.quote_ref(t.page, text, f"model {m.title} in {t.label or 'a table'}") if text else None
+                    if lref is not None:
+                        m.patch["evidence"] = [lref]
+                        break
+            if t.part > 1 and not r.variant.strip():
+                # a later block of a table is another setup, never the model's standard one
+                r.variant = f"part {t.part} of {t.label}" + (f", {t.part_heading[:90]}" if t.part_heading else "")
+            vslug = slug(r.variant)[:60].strip("-") if r.variant.strip() else "standard"
+            for c in reading.columns:
+                cond, why = resolve_column(terms, c)
+                cell = row.values.get(c.col)
+                if cond is None or cell is None:
+                    continue
+                value = pdfread.cell_value(cell.text)
+                if value is None:
+                    continue
+                iri = ctx.iri_base + f"results/{arxiv}/{tslug}/{m.iri.rsplit('/', 1)[-1]}/{vslug}/{col_slugs[c.col]}"
+                if iri in rows.by_class["result"]:
+                    continue
+                vref = ev.value_ref(t.page, value, cell.box, f"{tslug} {m.title} {c.what}")
+                if vref is None:
+                    continue
+                evidence = [vref]
+                is_avg = cond["suite"] == cond["benchmark"]
+                use_trials = trials_ref is not None and not is_avg
+                if use_trials:
+                    evidence.append(trials_ref)
+                    ev.marks.append(_mark(trials_ref, f"{tslug} trials"))
+                if caption_ref is not None:
+                    evidence.append(caption_ref)
+                    ev.marks.append(_mark(caption_ref, f"{tslug} caption"))
+                what = c.what.strip()
+                suite_label = terms.label(cond["suite"])
+                title_txt = f"{m.title} on {suite_label}"
+                if what and normalize_name(what) not in normalize_name(suite_label):
+                    title_txt += f", {what}"
+                if cond["perturbation"]:
+                    title_txt += f", under {terms.label(cond['perturbation']).lower()} perturbation"
+                if r.variant.strip():
+                    title_txt += f" ({r.variant.strip()})"
+                title_txt += f" [{t.label or 'table'} of arXiv {arxiv}]"
+                rows.put("result", {
+                    "iri": iri, "title": title_txt, "model": m.iri, "task": cond["task"],
+                    "benchmark": cond["benchmark"], "suite": cond["suite"], "embodiment": cond["embodiment"],
+                    "perturbation": cond["perturbation"],
+                    "trials": reading.trials.trials if use_trials else None,
+                    "trials_reported": bool(use_trials), "value": float(value), "metric": c.metric.strip() or "success rate (%)",
+                    "evidence": evidence})
+
+    # entities: new rows in full, stored rows as patches
+    for e in reg.entities.values():
+        if e.kind == "paper":
+            continue
+        if e.stored is None:
+            if e.kind == "dataset" and not e.patch.get("collection"):
+                continue  # a dataset needs its collection method; without one it gets no row
+            if e.kind == "model" and not _referenced(e, rows) and not e.patch:
+                continue
+            rows.put(e.kind, {"iri": e.iri, "title": e.title, "aliases": e.aliases or None, **e.patch})
+        else:
+            patch = dict(e.patch)
+            if list(e.aliases) != list(e.stored.get("aliases") or []):
+                patch["aliases"] = list(e.aliases)
+            if patch:
+                rows.put(e.kind, {"iri": e.iri, **patch})
+    # drop links to datasets or models that get no row
+    have = set(rows.by_class["model"]) | set(rows.by_class["dataset"]) | {e.iri for e in reg.entities.values() if e.stored}
+    rows.by_class["trained_on"] = {k: v for k, v in rows.by_class["trained_on"].items()
+                                   if v["model"] in have and v["dataset"] in have}
+    rows.by_class["result"] = {k: v for k, v in rows.by_class["result"].items() if v["model"] in have}
+    for kind in ("model", "dataset"):
+        for iri, row in list(rows.by_class[kind].items()):
+            if row.get("aliases") is None:
+                row.pop("aliases", None)
+    return rows
+
+
+def _mark(ref: dict, comment: str):
+    from .evidence import Mark
+    return Mark(ref["page"], ref.get("quote") or ref.get("value"), comment, ref["bbox"])
+
+
+def _referenced(e: Entity, rows: Rows) -> bool:
+    return any(r.get("model") == e.iri for kind in ("trained_on", "result") for r in rows.by_class[kind].values())
+
+
+def _exists(ctx: Context, table: str, iri: str) -> bool:
+    return ctx.lake.con.execute(f'SELECT count(*) FROM "{table}" WHERE iri = ?', [iri]).fetchone()[0] > 0
+
+
+# ---------------------------------------------------------------------------------------------
+# contested claims
+# ---------------------------------------------------------------------------------------------
+
+def _scale(metric: str, v: float, other: float) -> float:
+    return v * 100 if v <= 1.0 and other > 1.0 and "length" not in metric.lower() else v
+
+
+COL_NOISE = {"sr", "success", "rate", "rates", "libero", "simpler", "simplerenv", "calvin", "vm", "va", "visual",
+             "matching", "variant", "aggregation", "google", "robot", "widowx", "bridge", "task", "tasks", "suite",
+             "pct", "percent", "avg", "average", "mean", "overall", "total", "the", "of", "on", "in", "and"}
+
+
+def col_key(column: str) -> str:
+    """A column of a results table by its distinctive words, so "Spatial", "LIBERO-Spatial SR (%)" and
+    "Spatial SR" are the same column; an average column is "average"."""
+    words = [w for w in column.split("-") if w]
+    avg = any(w in ("avg", "average", "mean", "overall") for w in words)
+    rest = [w for w in words if w not in COL_NOISE and not re.fullmatch(r"c\d+", w)]
+    return "-".join(rest) if rest else ("average" if avg else column)
+
+
+def metric_key(metric: str | None) -> str:
+    m = (metric or "").lower()
+    if "length" in m or "len" in m.split():
+        return "length"
+    n = re.search(r"\b([1-5])\b", m)
+    if "row" in m and n:
+        return f"chain-{n.group(1)}"
+    return "success"
+
+
+def _paper_of_result(iri: str) -> str | None:
+    m = re.search(r"/results/([^/]+)/", iri)
+    return m.group(1) if m else None
+
+
+def contests(ctx: Context, rows: Rows, arxiv: str) -> None:
+    """A contested row for each new result whose number differs from an older paper's number for the
+    same model, under the same conditions and column, both in the model's standard setup. The claim is
+    the older statement, disputed by the new one."""
+    cur = ctx.lake.con.execute("SELECT iri, model, task, benchmark, suite, embodiment, perturbation, metric, value "
+                               "FROM results")
+    old = [dict(zip([d[0] for d in cur.description], r)) for r in cur.fetchall()]
+
+    def key(r: dict):
+        parts = r["iri"].rsplit("/", 6)
+        # .../results/<arxiv>/<table>/<model>/<variant>/<column>
+        if len(parts) < 7:
+            return None
+        _, paper, _table, _model, variant, column = parts[-6:]
+        if variant != "standard":
+            return None
+        return (r["model"], r["task"], r["benchmark"], r["suite"], r["embodiment"], r["perturbation"],
+                col_key(column), metric_key(r["metric"])), paper
+
+    older: dict[tuple, list[dict]] = {}
+    reported: dict[tuple, list[float]] = {}  # every number an older paper reports for a model on a suite
+    for r in old:
+        paper = _paper_of_result(r["iri"])
+        if paper and paper < arxiv:
+            reported.setdefault((r["model"], r["suite"], r["perturbation"], metric_key(r["metric"])), []).append(r["value"])
+        k = key(r)
+        if k and k[1] < arxiv:
+            older.setdefault(k[0], []).append({**r, "paper": k[1]})
+    for iri, r in list(rows.by_class["result"].items()):
+        k = key(r)
+        if not k or k[0] not in older:
+            continue
+        # the earliest paper that states a number for these conditions makes the claim
+        first = sorted(older[k[0]], key=lambda x: (x["paper"], x["iri"]))[0]
+        a = _scale(r["metric"], first["value"], r["value"])
+        b = _scale(r["metric"], r["value"], first["value"])
+        if abs(a - b) <= 0.051:
+            continue
+        same = reported.get((r["model"], r["suite"], r["perturbation"], metric_key(r["metric"])), [])
+        if any(abs(_scale(r["metric"], v, r["value"]) - b) <= 0.051 for v in same):
+            continue  # an older paper reports this very number for the model on this suite: a copy, not a dispute
+        cid = ctx.iri_base + "contested/" + iri[len(ctx.iri_base + "results/"):] + "/vs/" + first["paper"]
+        old_ev = json.loads(ctx.lake.con.execute("SELECT evidence FROM results WHERE iri = ?", [first["iri"]]).fetchone()[0])
+        rows.put("contested", {
+            "iri": cid,
+            "claim": f"{first['iri']}#evidence/0",
+            "disputed_by": [f"{iri}#evidence/0"],
+            "evidence": [old_ev[0], r["evidence"][0]],
+        })
+
+
+# ---------------------------------------------------------------------------------------------
+# writing
+# ---------------------------------------------------------------------------------------------
+
+def submit_rows(ctx: Context, rows: Rows) -> list[str]:
+    """UpsertObjects for each class in turn, a dry run first. Returns the rows written as <table>/<iri>."""
+    written = []
+    for kind in ("paper", "model", "dataset", "trained_on", "result", "contested"):
+        batch = list(rows.by_class[kind].values())
+        if not batch:
+            continue
+        params = {"class_iri": CLASS[kind], "rows": batch}
+        try:
+            plan = UpsertObjects().dry_run(ctx, params)
+        except Failed as e:
+            bad = {m.group(1) for m in (re.match(r"^row (\S+): ", x) for x in e.messages) if m}
+            log(f"  {kind}: {len(e.messages)} row(s) refused, dropped: " + "; ".join(e.messages[:5]))
+            batch = [r for r in batch if r["iri"] not in bad]
+            if not batch:
+                continue
+            params = {"class_iri": CLASS[kind], "rows": batch}
+            plan = UpsertObjects().dry_run(ctx, params)
+        if not plan.row_edits:
+            continue
+        UpsertObjects().submit(ctx, params, plan)
+        written += [f"{TABLE_OF[kind]}/{e.iri}" for e in plan.row_edits]
+        log(f"  {kind}: {sum(1 for e in plan.row_edits if e.op == 'insert')} inserted, "
+            f"{sum(1 for e in plan.row_edits if e.op == 'update')} updated")
+    return written
 
 
 def check(ctx: Context, rows: list[str]) -> Checked:
-    """okf-validate and okf-ground on these rows only, so an error an earlier ingest left does not fail this one.
-
-    Name each row <table>/<iri>: that is the path of every finding on it."""
+    """okf-validate and okf-ground on these rows only, so an error an earlier ingest left does not fail this one."""
     return KdbTools(ctx.root, ctx=ctx).check_pages(rows) if rows else Checked()
 
 
-def write_rows(ctx: Context, paper: Paper, facts: list[Fact]) -> list[str]:
-    raise NotImplementedError(
-        "write_rows is yours: turn the facts into rows of the VLA tables (papers, models, datasets, trained_on, "
-        "results) with the UpsertObjects action. Call UpsertObjects().dry_run(ctx, params) first to see the rows "
-        "it would write and what it refuses, then UpsertObjects().submit(ctx, params, plan). Cite evidence as "
-        "MediaRefs to paper.sha256 with bboxes from kdb_tools.locate.find_quote, highlight each quote with "
-        "kdb_tools.annotate.highlight, and register the highlighted copy with RegisterMedia (annotates=paper.sha256). "
-        "Return the rows you wrote, each as <table>/<iri>")
+def ingest(ctx: Context, pdf: Path, model, settings: dict | None, context: int, origin: str | None = None,
+           version: str | None = None) -> Ingested:
+    pdf = Path(pdf).absolute()
+    t0 = time.time()
+    paper = register(ctx, pdf, origin)
+    root = Path(ctx.root)
+    entry = library_entry(root, paper.arxiv_id)
+    terms = load_terms(root)
+    reg = Registry(ctx)
+    ev = Evidence(pdf, paper.sha256)
+    usage = Usage()
+    try:
+        log(f"ingest {paper.arxiv_id}: reading {ev.pages} pages")
+        pages = pdfread.read_pages(pdf)
+        body = body_pages(pages)
+        paper_text = normalize_name(" ".join(text for _, text, _ in pages))
+        title = entry.get("title") or _title_from_page(pages)
+        version = version or entry.get("version") or ""
+        fact_agent = make_fact_agent(model, settings, retries=1)
+        facts = read_facts(fact_agent, ev, pages, body, title, reg, terms, context, usage)
+        own = [clean_name(m.name) for f in facts for m in f.models if m.presented_here]
+        if not own and ":" in title:
+            prefix = title.split(":")[0].strip()
+            data_names = {normalize_name(d.name) for f in facts for d in f.datasets}
+            if (terms.resolve(prefix, "benchmarks") is None and reg.find(prefix, "dataset") is None
+                    and normalize_name(prefix) not in data_names):
+                own = [prefix]
+        own = list(dict.fromkeys(o for o in own if o))[:3]
+        tables = candidate_tables(pages)
+        log(f"  {len(tables)} candidate results table(s); the paper's model: {', '.join(own) or '?'}")
+        table_agent = make_table_agent(model, settings)
+        readings = read_tables(table_agent, ev, tables, title, own, reg, terms, context, usage)
+        rows = build_rows(ctx, paper, ev, terms, reg, facts, readings, title, version, paper_text)
+        contests(ctx, rows, paper.arxiv_id)
+        # highlights first, then the annotated copy, then the rows that cite it
+        dst = root / "annotated" / pdf.name
+        found = ev.write_highlights(dst)
+        if found and not all(found):
+            log(f"  {found.count(False)} highlight(s) not found; their rows are dropped")
+        if dst.exists():
+            RegisterMedia().submit(ctx, {"path": f"annotated/{pdf.name}", "origin": "highlights by kdb ingest",
+                                         "annotates": paper.sha256})
+        written = submit_rows(ctx, rows)
+        checked = check(ctx, written)
+        log(f"ingest {paper.arxiv_id}: {len(written)} row edits in {time.time() - t0:.0f}s; "
+            f"{usage.requests} requests, {usage.input} input and {usage.output} output tokens")
+        return Ingested(paper, facts, written, checked, usage.as_dict())
+    finally:
+        ev.close()
+
+
+def _title_from_page(pages) -> str:
+    first = pages[0][1].strip().splitlines() if pages else []
+    return first[0][:200] if first else "untitled"

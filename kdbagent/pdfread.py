@@ -98,12 +98,18 @@ class Table:
     rows: list[TableRow]
     box: tuple[float, float, float, float]
     header_lines: list[str] = field(default_factory=list)
+    part: int = 1  # the block of a table printed in several blocks under one caption, from 1
+    part_heading: str = ""  # the line printed above a block after the first, such as its policy inputs
 
     def numeric_rows(self) -> list[TableRow]:
         return [r for r in self.rows if r.values]
 
     def render(self) -> str:
-        out = [f"TABLE {self.tid} on page {self.page}" + (f" ({self.label})" if self.label else "")]
+        out = [f"TABLE {self.tid} on page {self.page}" + (f" ({self.label}" + (f", part {self.part})" if self.part > 1 else ")")
+                                                           if self.label else "")]
+        if self.part > 1:
+            out.append(f"This is part {self.part} of {self.label}: the same columns as part 1, under another setup"
+                       + (f" headed: {self.part_heading}" if self.part_heading else "") + ".")
         if self.caption:
             out.append(f"caption: {self.caption}")
         if self.header_lines:
@@ -279,7 +285,52 @@ def tables_of(page, page_no: int) -> list[Table]:
             t = _table(page, page_no, lines, half, len(tables) + 1, g, caps)
             if t is not None:
                 tables.append(t)
-    return tables
+    return _continuations(tables, lines)
+
+
+def _shape(t: Table) -> list[str]:
+    """A table's columns by their last two header parts, to recognise a block printed under the same columns."""
+    return [" / ".join(h.split(" / ")[-2:]).lower() for h in t.columns.values()]
+
+
+def _col_centers(t: Table) -> list[float]:
+    out = []
+    for cid in t.columns:
+        xs = sorted(r.values[cid].center for r in t.rows if cid in r.values)
+        out.append(xs[len(xs) // 2] if xs else -1e9)
+    return out
+
+
+def _same_columns(a: Table, b: Table) -> bool:
+    ca, cb = _col_centers(a), _col_centers(b)
+    return len(ca) == len(cb) and all(abs(x - y) < 10 for x, y in zip(ca, cb))
+
+
+def _continuations(tables: list[Table], lines: list[Line]) -> list[Table]:
+    """A block printed right below a captioned table, with the same columns and left edge, is a part of that
+    table (one caption over several blocks, each a different setup): it takes the table's caption and label,
+    and the line printed between the two blocks as its heading."""
+    out: list[Table] = []
+    for t in tables:
+        prev = out[-1] if out else None
+        if prev is not None and not prev.label:
+            prev = next((p for p in reversed(out) if p.label), None)
+        last = max((p for p in out if prev is not None and p.label == prev.label and p.page == t.page),
+                   key=lambda p: p.part, default=None)
+        if (prev is not None and last is not None and prev.page == t.page and _shape(prev) == _shape(t)
+                and _same_columns(prev, t) and 0 <= t.box[1] - last.box[3] + 2 < 40):
+            between = [ln for ln in lines if ln.top >= last.box[3] - 1 and ln.bottom <= t.box[1] + 1
+                       and not _numeric_line(ln) and ln.x0 >= t.box[0] - 60 and ln.x1 <= t.box[2] + 60]
+            if any(_caption_line(ln) for ln in between):
+                out.append(t)
+                continue
+            heading = " ".join(ln.text for ln in between).strip()
+            t.label, t.caption, t.part = prev.label, prev.caption, last.part + 1
+            t.part_heading = heading[:200]
+            if heading and heading not in t.header_lines:
+                t.header_lines = [heading, *t.header_lines]
+        out.append(t)
+    return out
 
 
 def _halves(ln: Line, g: float | None) -> list[Line]:

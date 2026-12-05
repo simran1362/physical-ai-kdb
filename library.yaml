@@ -1,0 +1,36 @@
+# The library: each paper as kdb/papers/<arxiv-id>.pdf, at the arXiv version the project page links.
+# ingest reads the paper's full title and version from here; a paper not listed gets its title from
+# its first page and its version from --version.
+papers:
+  "2112.03227": {version: v4, title: "CALVIN: A Benchmark for Language-Conditioned Policy Learning for Long-Horizon Robot Manipulation Tasks"}
+  "2212.06817": {version: v2, title: "RT-1: Robotics Transformer for Real-World Control at Scale"}
+  "2304.13705": {version: v1, title: "Learning Fine-Grained Bimanual Manipulation with Low-Cost Hardware"}
+  "2308.12952": {version: v3, title: "BridgeData V2: A Dataset for Robot Learning at Scale"}
+  "2303.04137": {version: v5, title: "Diffusion Policy: Visuomotor Policy Learning via Action Diffusion"}
+  "2306.03310": {version: v2, title: "LIBERO: Benchmarking Knowledge Transfer for Lifelong Robot Learning"}
+  "2310.08864": {version: v9, title: "Open X-Embodiment: Robotic Learning Datasets and RT-X Models"}
+  "2307.15818": {version: v1, title: "RT-2: Vision-Language-Action Models Transfer Web Knowledge to Robotic Control"}
+  "2411.19650": {version: v1, title: "CogACT: A Foundational Vision-Language-Action Model for Synergizing Cognition and Action in Robotic Manipulation"}
+  "2403.12945": {version: v2, title: "DROID: A Large-Scale In-The-Wild Robot Manipulation Dataset"}
+  "2405.12213": {version: v2, title: "Octo: An Open-Source Generalist Robot Policy"}
+  "2406.09246": {version: v3, title: "OpenVLA: An Open-Source Vision-Language-Action Model"}
+  "2410.07864": {version: v2, title: "RDT-1B: a Diffusion Foundation Model for Bimanual Manipulation"}
+  "2412.14058": {version: v4, title: "What Matters in Building Vision-Language-Action Models for Generalist Robots"}
+  "2405.05941": {version: v1, title: "Evaluating Real-World Robot Manipulation Policies in Simulation"}
+  "2409.12514": {version: v5, title: "TinyVLA: Toward Fast, Data-Efficient Vision-Language-Action Models for Robotic Manipulation"}
+  "2412.10345": {version: v3, title: "TraceVLA: Visual Trace Prompting Enhances Spatial-Temporal Awareness for Generalist Robotic Policies"}
+  "2410.24164": {version: v4, title: "π0: A Vision-Language-Action Flow Model for General Robot Control"}
+  "2503.22020": {version: v1, title: "CoT-VLA: Visual Chain-of-Thought Reasoning for Vision-Language-Action Models"}
+  "2503.19757": {version: v2, title: "Dita: Scaling Diffusion Transformer for Generalist Vision-Language-Action Policy"}
+  "2501.09747": {version: v1, title: "FAST: Efficient Action Tokenization for Vision-Language-Action Models"}
+  "2503.14734": {version: v2, title: "GR00T N1: An Open Foundation Model for Generalist Humanoid Robots"}
+  "2504.19854": {version: v1, title: "NORA: A Small Open-Sourced Generalist Vision Language Action Model for Embodied Tasks"}
+  "2502.19645": {version: v2, title: "Fine-Tuning Vision-Language-Action Models: Optimizing Speed and Success"}
+  "2505.19789": {version: v4, title: "What Can RL Bring to VLA Generalization? An Empirical Study"}
+  "2509.09674": {version: v1, title: "SimpleVLA-RL: Scaling VLA Training via Reinforcement Learning"}
+  "2506.01844": {version: v1, title: "SmolVLA: A Vision-Language-Action Model for Affordable and Efficient Robotics"}
+  "2501.15830": {version: v5, title: "SpatialVLA: Exploring Spatial Representations for Visual-Language-Action Model"}
+  "2505.06111": {version: v3, title: "UniVLA: Learning to Act Anywhere with Task-centric Latent Actions"}
+  "2504.16054": {version: v1, title: "π0.5: a Vision-Language-Action Model with Open-World Generalization"}
+  "2510.13626": {version: v3, title: "LIBERO-Plus: In-depth Robustness Analysis of Vision-Language-Action Models"}
+ingest_last: ["2510.13626"]
