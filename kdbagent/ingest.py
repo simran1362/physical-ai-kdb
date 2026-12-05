@@ -735,9 +735,19 @@ def build_rows(ctx: Context, paper: Paper, ev: Evidence, terms: Terms, reg: Regi
 
     def entity(kind: str, name: str) -> Entity | None:
         name = clean_name(name)
+        if "," in name:
+            # "Robotics Diffusion Transformer, RDT": one entity named two ways
+            parts = [p.strip() for p in name.split(",") if p.strip()]
+            found = [e for e in (reg.find(p, kind) or reg.by_acronym(p, kind) for p in parts) if e is not None]
+            if found:
+                return found[0]
+            name = max(parts, key=len) if parts else name
         if kind == "model" and not_a_model(name, terms):
             return None
         e = reg.find(name, kind)
+        if e is not None:
+            return e
+        e = reg.loose(name, kind)  # "OpenX dataset" is Open X-Embodiment: a known name without "dataset"
         if e is not None:
             return e
         if not usable_name(kind, name):

@@ -123,6 +123,21 @@ class Registry:
         e = self.entities[iri]
         return e if kind is None or e.kind == kind else None
 
+    def loose(self, name: str, kind: str) -> Entity | None:
+        """A row of this kind that the name means, when the name adds or drops a generic word: "OpenX dataset"
+        or "the Open X-Embodiment data" for Open X-Embodiment. The name, without "dataset", "data" or
+        "the", must be the start of exactly one row's title or alias, with at least five letters."""
+        words = [w for w in clean_name(name).split()
+                 if w.lower() not in {"the", "dataset", "datasets", "data", "mixture", "model", "policy"}]
+        k = normalize_name(" ".join(words))
+        if len(k) < 5:
+            return None
+        e = self.find(" ".join(words), kind)
+        if e is not None or kind != "dataset":
+            return e  # a model name that starts another's (OpenVLA, OpenVLA-OFT) is often another model
+        hits = {iri for n, iri in self.index.items() if n.startswith(k) and self.entities[iri].kind == kind}
+        return self.entities[hits.pop()] if len(hits) == 1 else None
+
     def by_acronym(self, name: str, kind: str) -> Entity | None:
         """The row of this kind that the name abbreviates or spells out: ACT and Action Chunking with Transformers."""
         a = acronym(name)
