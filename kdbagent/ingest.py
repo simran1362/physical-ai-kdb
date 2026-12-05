@@ -690,6 +690,15 @@ def norm_text(s: str) -> str:
     return re.sub(r"\s+", " ", s).strip().lower()
 
 
+METRIC_NAME = re.compile(r"^(mmrv|success rates?|sr|pearson\b.*|ranking violation.*|average|avg\.?|mean)$", re.I)
+
+
+def not_a_model(name: str, terms: Terms) -> bool:
+    """A benchmark (SIMPLER, LIBERO) or a metric (MMRV) the model named as a model: never a model row."""
+    n = name.strip()
+    return bool(n) and (terms.resolve(n, "benchmarks") is not None or METRIC_NAME.match(n) is not None)
+
+
 def _alias_ok(alias: str, paper_text: str) -> bool:
     k = normalize_name(alias)
     return len(k) >= 2 and k in paper_text
@@ -706,6 +715,8 @@ def build_rows(ctx: Context, paper: Paper, ev: Evidence, terms: Terms, reg: Regi
 
     def entity(kind: str, name: str) -> Entity | None:
         name = clean_name(name)
+        if kind == "model" and not_a_model(name, terms):
+            return None
         e = reg.find(name, kind)
         if e is not None:
             return e
@@ -1081,7 +1092,7 @@ def ingest(ctx: Context, pdf: Path, model, settings: dict | None, context: int, 
             if (terms.resolve(prefix, "benchmarks") is None and reg.find(prefix, "dataset") is None
                     and normalize_name(prefix) not in data_names):
                 own = [prefix]
-        own = list(dict.fromkeys(o for o in own if o))[:3]
+        own = list(dict.fromkeys(o for o in own if o and not not_a_model(o, terms)))[:3]
         try:  # the training pass: every training sentence of the paper, appendix included
             train_agent = make_fact_agent(model, settings, retries=1, instructions=TRAINING_INSTRUCTIONS)
             extra = read_training(train_agent, ev, [n for n, _, _ in pages], title, own, reg, terms, context, usage)
