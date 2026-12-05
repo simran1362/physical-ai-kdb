@@ -1,0 +1,10 @@
+# Curation rules for scripts/curate.py, beyond the naming rules ingest applies to every row.
+# Each entry gives its reason, which goes into the DeleteObjects action and the action log.
+
+not_entities:
+  Polymetis: "Polymetis is the robot control software the experiments ran on, not a model"
+  SIMPLER: "SIMPLER is an evaluation suite (a benchmark term of the ontology), not a training dataset"
+
+same:  # rows that are one thing; the first name is merged into the second
+  datasets:
+    Xembodiment dataset: Open X-Embodiment

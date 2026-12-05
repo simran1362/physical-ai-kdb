@@ -62,7 +62,7 @@ def usable_name(kind: str, name: str) -> bool:
         return False
     if re.match(r"\d+\s", n):
         return False
-    if re.search(r"\b[A-Z] [A-Z]{2,}\b", n):
+    if re.search(r"(?<![\w-])[A-Z] [A-Z]{2,}\b", n):
         return False
     if kind in GENERIC_HEAD and len(words) >= 2 and words[-1] in GENERIC_HEAD[kind]:
         return False
