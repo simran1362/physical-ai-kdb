@@ -52,9 +52,17 @@ def main(tag: str, export: str, out: str) -> int:
         for p in sorted(export_dir.rglob("*")):
             if p.is_file():
                 z.write(p, f"lake-export/{export_dir.name}/{p.relative_to(export_dir).as_posix()}")
+        e = export_dir.name
         z.writestr("SUBMISSION.txt",
-                   f"Team simran, {tag}\nrepository commit: {commit}\nlake export: lake-export/{export_dir.name}\n"
-                   f"See repo/SUBMISSION.md for how to restore and check it.\n")
+                   f"Team simran, {tag}\nrepository commit: {commit}\nlake export: lake-export/{e} "
+                   f"(snapshot {manifest['snapshot']}, {len(hashes)} files, the sha256 of each in manifest.json)\n\n"
+                   "Restore and check, from the folder this zip was unpacked into:\n"
+                   "  cd repo && uv sync && cd ..\n"
+                   f"  uv run --project repo okf-restore lake-export/{e} restored\n"
+                   "  uv run --project repo okf-validate repo/kdb --lake-config restored/kdb.toml\n"
+                   "  uv run --project repo okf-ground  repo/kdb --lake-config restored/kdb.toml\n\n"
+                   "To ask questions with it, see repo/SUBMISSION.md (restore into repo/lake-restored and point\n"
+                   "the [lake] table of repo/kdb.toml at it).\n")
     print(f"wrote {out_path} ({out_path.stat().st_size / 1e6:.1f} MB), repo at {commit[:10]}")
     return 0
 
