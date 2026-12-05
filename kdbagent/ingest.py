@@ -230,6 +230,33 @@ ROLE_WORDS = {
 }
 
 
+ANAPHOR = re.compile(r"(?:^|,\s*)(?:this|the)\s+(?:model|variant|policy)\b|^it\b", re.I)
+ITEM_HEAD = re.compile(r"(?:^|[•·])\s*([^\s:•·]{2,40})\s*:\s+\S")
+NOT_A_HEAD = re.compile(r"(?:table|figure|fig\.?|section|step|note|appendix)\b", re.I)
+
+
+def referent(ev: Evidence, page: int, quote: str) -> str | None:
+    """The model a training quote means when it says "This model ..." instead of naming it: the name that
+    heads the list item it is in ("• OpenVLA-OFT_w: A variant of ... This model is trained from ..."), the
+    last item heading in the two sentences before the quote. None when the quote names its model itself or
+    no item heading comes before it."""
+    if not ANAPHOR.search(quote.strip()):
+        return None
+    sents = ev.sentences(page)
+    key = normalize_name(quote)[:60]
+    for i, sent in enumerate(sents):
+        if key and key in normalize_name(sent):
+            at = sent.find(quote.strip()[:25])
+            before = " ".join([*sents[max(0, i - 2):i], sent[:max(at, 0)]])
+            heads = [h for h in ITEM_HEAD.findall(before) if not NOT_A_HEAD.match(h)]
+            return heads[-1].strip() if heads else None
+    return None
+
+
+FROM_BASE = re.compile(r"\b(?:trained|tuned|initiali[sz]ed|starting|continued)\s+(?:on top of|from)\s+"
+                       r"(?:the\s+)?(?:official\s+)?[A-Zπ]")
+
+
 def role_supported(terms: Terms, label: str, quote: str) -> str | None:
     """The ROLE label a training quote supports: the label given when the quote says so; pretraining when the
     quote only says the model was trained (not fine-tuned) on the data; None when nothing fits."""
@@ -237,6 +264,10 @@ def role_supported(terms: Terms, label: str, quote: str) -> str | None:
     if iri is None:
         return None
     key = iri.rsplit("/", 1)[-1]
+    # "trained from OpenVLA ... on LIBERO": training that starts from another model's weights is fine-tuning
+    if key in ("pretraining", "cross-embodiment-pretraining", "fine-tuning") and FROM_BASE.search(quote) \
+            and not re.search(r"pre-?train", quote, re.I):
+        return "fine-tuning"
     if re.search(ROLE_WORDS.get(key, "."), quote, re.I):
         return label
     if key in ("fine-tuning", "lora-fine-tuning", "co-training", "web-data-co-fine-tuning") and             re.search(r"pre-?train|\btrain(ed|s|ing)?\b", quote, re.I) and not re.search(ROLE_WORDS["fine-tuning"], quote, re.I):
@@ -312,6 +343,10 @@ def make_fact_agent(model, settings: dict | None = None, retries: int = 2,
             (problems.append(f"dataset {d.name}: {why}") if why else keep_d.append(d))
         for t in out.training:
             why = check_quote(ev, pages, t)
+            if why is None:
+                named = referent(ev, t.page, t.quote)
+                if named:
+                    t.model = named  # "This model is trained ..." is the model its list item is about
             if why is None and not terms.resolve(t.role, "roles", "datasets"):
                 why = f"role {t.role!r} is not a ROLE label"
             if why is None and not names_in(t.quote, [t.dataset]):
@@ -629,6 +664,9 @@ def candidate_tables(pages: list[tuple[int, str, list]]) -> list[pdfread.Table]:
 
 
 OURS = re.compile(r"\((?:ours|our method|our model)\)", re.I)
+OURS_ROW = re.compile(r"(?:ours|our method|our model)", re.I)
+BASELINE = re.compile(r"baseline\s*\(([^)]{2,40})\)", re.I)
+PT_TAG = re.compile(r"\((\+\s?[A-Za-z][\w-]{0,12})\)")
 
 
 def own_from_tables(tables: list[pdfread.Table], reg: Registry) -> list[str]:
@@ -953,7 +991,9 @@ def build_rows(ctx: Context, paper: Paper, ev: Evidence, terms: Terms, reg: Regi
             suite_slug = slug(terms.label(terms.resolve(c.suite, "benchmarks", "robotics")))
             pert = terms.resolve(c.perturbation, "perturbations", "robotics") if c.perturbation.strip() else None
             base = slug(terms.label(pert)) if pert else suite_slug  # a perturbed column is named by its perturbation
-            s = slug(c.what) if c.what.strip() else base
+            # a perturbed column is named by its perturbation alone, so that the same column has the same name on
+            # every page of a table however the header is worded ("Camera", "Camera Perturbation Score")
+            s = base if pert else (slug(c.what) if c.what.strip() else base)
             if col_key(s) == s and set(s.split("-")) <= COL_NOISE | {"x"}:
                 s = base  # a header such as "SR (%)" says nothing; the perturbation or the suite names the column
             if s in col_slugs.values():
@@ -992,6 +1032,16 @@ def build_rows(ctx: Context, paper: Paper, ev: Evidence, terms: Terms, reg: Regi
                         r.model, r.variant = e2.title, left
                         break
             m = entity("model", r.model)
+            if m is None and r.row in by_row and OURS_ROW.fullmatch(by_row[r.row].label.strip()):
+                # the row of the method of a paper that presents no model ("Ours" in a benchmark paper) is a
+                # variant of the baseline model its caption names: "improvements over the baseline (OpenVLA-OFT_m)"
+                b = BASELINE.search(t.caption or "")
+                e3 = reg.find(clean_name(b.group(1)), "model") if b else None
+                if e3 is not None:
+                    tag = PT_TAG.search(t.caption)
+                    r.model = e3.title
+                    r.variant = f"{tag.group(1).replace(' ', '')} (this paper's method)" if tag else "this paper's method"
+                    m = entity("model", r.model)
             if m is None or r.row not in by_row:
                 continue
             row = by_row[r.row]

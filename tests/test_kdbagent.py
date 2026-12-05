@@ -192,3 +192,36 @@ def test_wide_table_with_drop_rows_is_one_table_and_charts_are_not_tables():
     assert [c for c in tables[0].numeric_rows()[0].values] == [f"c{i}" for i in range(1, 9)]
     tids = [t.tid for t in candidate_tables(pdfread.read_pages(pdf))]
     assert "p20-t1" not in tids
+
+
+def test_training_from_another_models_weights_is_fine_tuning():
+    terms = load_terms(KDB)
+    q = "This model is trained from OpenVLA with the official OFT hyperparameters on four LIBERO benchmark suites"
+    assert ingest.role_supported(terms, "pretraining", q) == "fine-tuning"
+    assert ingest.role_supported(terms, "fine-tuning", q) == "fine-tuning"
+    # trained on data, from scratch or from demonstrations, stays pretraining
+    q2 = "RT-1-X, also trained on the same Open-X-Embodiment dataset [11]"
+    assert ingest.role_supported(terms, "pretraining", q2) == "pretraining"
+    q3 = "Octo is a transformer-based policy pretrained on 800k diverse robot episodes from the Open X-Embodiment dataset [67]."
+    assert ingest.role_supported(terms, "pretraining", q3) == "pretraining"
+    assert ingest.FROM_BASE.search("the policy is trained from scratch on BridgeData V2") is None
+
+
+@pytest.mark.skipif(not (PAPERS / "2510.13626.pdf").exists(), reason="the new paper is not downloaded")
+def test_this_model_is_the_model_its_list_item_names():
+    from kdbagent.evidence import Evidence
+    ev = Evidence(PAPERS / "2510.13626.pdf", "x")
+    q = "This model is trained from OpenVLA with the official OFT hyperparameters on four LIBERO benchmark suites"
+    assert ingest.referent(ev, 16, q) == "OpenVLA-OFT_w"
+    assert ingest.referent(ev, 16, "Unlike suite-specific training, this model is jointly trained across all four LIBERO suites") == "OpenVLA-OFT_m"
+    # a quote that names its model keeps it
+    assert ingest.referent(ev, 16, "OpenVLA is pre-trained on the Open X-Embodiment (OpenX) dataset") is None
+
+
+@pytest.mark.skipif(not (PAPERS / "2510.13626.pdf").exists(), reason="the new paper is not downloaded")
+def test_ours_row_of_a_benchmark_paper_names_the_caption_baseline():
+    pages = pdfread.read_pages(PAPERS / "2510.13626.pdf")
+    t = next(t for _, _, ts in pages for t in ts if t.label == "Table 2")
+    assert ingest.BASELINE.search(t.caption).group(1) == "OpenVLA-OFT_m"
+    assert ingest.PT_TAG.search(t.caption).group(1).replace(" ", "") == "+PT"
+    assert ingest.OURS_ROW.fullmatch(t.numeric_rows()[-1].label.strip())
