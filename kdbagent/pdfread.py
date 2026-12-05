@@ -423,7 +423,8 @@ def _split(region: list[Line], g: float, width: float) -> list[list[Line]]:
     nr = [ln for ln in right if _numeric_line(ln)]
     half = width / 2
     if len(nl) >= 2 and len(nr) >= 2:
-        labeled = sum(1 for ln in nr if not _is_number(ln.words[0].text))
+        # a row label has a letter; "↓ 72.1" (a drop printed under a score) is not a label
+        labeled = sum(1 for ln in nr if not _is_number(ln.words[0].text) and re.search(r"[^\W\d_]", ln.words[0].text))
         if labeled >= 0.5 * len(nr):
             return [left, right]  # two tables side by side, each with its own row labels
         return [region]
@@ -663,10 +664,41 @@ def read_pages(pdf_path, pages: list[int] | None = None) -> list[tuple[int, str,
     """Each page's column-ordered text, with its tables cut out of the text, and the tables themselves."""
     out = []
     with pdfplumber.open(pdf_path) as doc:
+        prev = None  # (page, tables) of the page before, when it was read
         for n, page in enumerate(doc.pages, 1):
             if pages is not None and n not in pages:
+                prev = None
                 continue
             tables = tables_of(page, n)
+            if prev is not None:
+                _carry_heading(prev[0], prev[1], tables)
             text = column_text(page, [t.box for t in tables])
             out.append((n, text, tables))
+            prev = (page, tables)
     return out
+
+
+def _carry_heading(prev_page, prev_tables: list[Table], tables: list[Table]) -> None:
+    """A table continued from the page before whose first group of rows has no heading ("Spatial", "Object",
+    ... with no model above them) takes the heading printed under the same table at the foot of the page
+    before, such as "π 0" just above "Continued on next page"."""
+    for t in tables:
+        body = t.numeric_rows()
+        if not body or not t.label or not body[0].grouped or " / " in body[0].label:
+            continue
+        pt = next((p for p in prev_tables if p.label == t.label), None)
+        if pt is None:
+            continue
+        x0, _, x1, bottom = pt.box
+        below = [w for w in prev_page.extract_words() if bottom < w["top"] < bottom + 30 and x0 - 5 <= w["x0"] <= x1]
+        if not below:
+            continue
+        first = min(w["top"] for w in below)
+        line = sorted((w for w in below if w["top"] - first < 6), key=lambda w: w["x0"])
+        heading = " ".join(w["text"] for w in line)
+        if not (1 <= len(line) <= 3) or re.search(r"continued|^table", heading, re.I):
+            continue
+        for r in body:
+            if not r.grouped or " / " in r.label:
+                break
+            r.label = f"{heading} / {r.label}"

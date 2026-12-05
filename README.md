@@ -144,7 +144,7 @@ lake only with logged actions (UpsertObjects or DeleteObjects with a reason, a d
 | models | 114 | one row per model; aliases merged (ACT / Action Chunking with Transformers, MCIL, DiT, Eagle-2) |
 | datasets | 11 | each with a collection term and the sentence that says how its data was collected |
 | trained_on | 35 | 19 models on Open X-Embodiment, and BridgeData V2, DROID, LIBERO, CALVIN, Real Robot Benchmark |
-| results | 1267 | LIBERO 429, CALVIN 382, SIMPLER 456; 60 with trials stated in the paper, the rest `trials_reported=false` |
+| results | 1237 | LIBERO 409, CALVIN 382, SIMPLER 446; 60 with trials stated in the paper, the rest `trials_reported=false` |
 | contested | 29 | a newer paper's number for the same model, conditions and column, different from the older paper's |
 | analyses | 6 | 5 standing-query answers (perturbed-results has no rows until LIBERO-Plus is ingested) and 1 answer saved with `ask --save` |
 

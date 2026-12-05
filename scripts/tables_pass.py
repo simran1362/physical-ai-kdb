@@ -10,6 +10,7 @@ duplicated: a result's IRI comes from the paper, table, model, variant and colum
     uv run python scripts/tables_pass.py 2412.14058
     uv run python scripts/tables_pass.py --replace 2411.19650   # also delete the rows the new reading drops
     uv run python scripts/tables_pass.py --replace --only table-1-part-2,table-1-part-3 2502.19645   # some tables
+    uv run python scripts/tables_pass.py --replace --only p13-t1 --why "<reason>" 2509.09674  # the reason logged
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ ROOT = Path(os.environ.get("KDB_ROOT") or REPO)  # KDB_ROOT: a copy of the proje
 sys.path.insert(0, str(REPO))
 
 
-def drop_stale(ctx, arxiv: str, kept: set[str], only: list[str] | None = None) -> list[str]:
+def drop_stale(ctx, arxiv: str, kept: set[str], only: list[str] | None = None, why: str = "") -> list[str]:
     """With --replace: the paper's results rows this reading did not produce, and the contested rows that name
     them, are deleted with DeleteObjects (a reason in the action log)."""
     from kdb_tools.actions.objects import DeleteObjects
@@ -43,7 +44,8 @@ def drop_stale(ctx, arxiv: str, kept: set[str], only: list[str] | None = None) -
                    if claim.split("#")[0] in stale_set or any(s in (disp or "") for s in stale_set))
     out = []
     why = (f"the tables of arXiv {arxiv} were read again with a corrected table reader; this row was not "
-           "produced by the new reading (its conditions came from a row suite the reader gave by mistake)")
+           "produced by the new reading" + (f" ({why})" if why else
+                                            " (its conditions came from a row suite the reader gave by mistake)"))
     for cls, iris, reason in (("https://kdb.aegean.ai/vla/classes/contested", bad_c,
                                f"it names a results row of arXiv {arxiv} that was deleted when its tables were read again"),
                               ("https://kdb.aegean.ai/vla/classes/result", stale, why)):
@@ -57,6 +59,11 @@ def drop_stale(ctx, arxiv: str, kept: set[str], only: list[str] | None = None) -
 
 def main(argv: list[str]) -> int:
     replace = "--replace" in argv
+    why = ""
+    if "--why" in argv:
+        k = argv.index("--why")
+        why = argv[k + 1]
+        argv = argv[:k] + argv[k + 2:]
     only = None
     if "--only" in argv:
         k = argv.index("--only")
@@ -111,7 +118,7 @@ def main(argv: list[str]) -> int:
                                                "annotates": paper.sha256})
             written = I.submit_rows(ctx, rows)
             if replace:
-                written += drop_stale(ctx, arxiv, set(rows.by_class["result"]), only)
+                written += drop_stale(ctx, arxiv, set(rows.by_class["result"]), only, why)
             checked = I.check(ctx, [w for w in written if not w.startswith("deleted:")])
             print(f"{arxiv}: {len(written)} row edits in {time.time() - t0:.0f}s; {usage.as_dict()}; "
                   f"{len(checked.errors)} check errors")

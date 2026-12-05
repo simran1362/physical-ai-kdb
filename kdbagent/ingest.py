@@ -589,6 +589,20 @@ def read_facts(agent, ev: Evidence, pages: list[tuple[int, str, list]], body: li
     return out
 
 
+def _prose_label(label: str) -> bool:
+    """A row label that is a line of running text or a figure caption, not a model name."""
+    words = label.split()
+    return len(words) >= 6 and sum(1 for w in words if w[:1].isalpha() and w[:1].islower()) >= 3
+
+
+def figure_like(t: pdfread.Table) -> bool:
+    """An uncaptioned "table" that is a figure or a run of text: most of its number rows have no label (the
+    ticks of a chart's axis: 100, 80, 60, ...), or a third of its labels are lines of prose."""
+    num = t.numeric_rows()
+    labeled = [r.label for r in num if re.search(r"[^\W\d_]", r.label or "")]
+    return len(labeled) < 0.6 * len(num) or sum(map(_prose_label, labeled)) > len(labeled) / 3
+
+
 def candidate_tables(pages: list[tuple[int, str, list]]) -> list[pdfread.Table]:
     out = []
     seen: dict[str, int] = {}
@@ -606,6 +620,8 @@ def candidate_tables(pages: list[tuple[int, str, list]]) -> list[pdfread.Table]:
             if not BENCHMARK_WORDS.search(blob) and len(set(PERTURBATION_HEADERS.findall(heads))) < 3:
                 continue
             if len(t.numeric_rows()) < 2 or not any(r.label.strip() for r in t.numeric_rows()):
+                continue
+            if not t.label and figure_like(t):
                 continue
             out.append(t)
     out.sort(key=lambda t: not t.label)  # captioned tables first; figures read as tables have no caption
@@ -935,9 +951,11 @@ def build_rows(ctx: Context, paper: Paper, ev: Evidence, terms: Terms, reg: Regi
         col_slugs: dict[str, str] = {}
         for c in reading.columns:
             suite_slug = slug(terms.label(terms.resolve(c.suite, "benchmarks", "robotics")))
-            s = slug(c.what) if c.what.strip() else suite_slug
+            pert = terms.resolve(c.perturbation, "perturbations", "robotics") if c.perturbation.strip() else None
+            base = slug(terms.label(pert)) if pert else suite_slug  # a perturbed column is named by its perturbation
+            s = slug(c.what) if c.what.strip() else base
             if col_key(s) == s and set(s.split("-")) <= COL_NOISE | {"x"}:
-                s = suite_slug  # a header such as "SR (%)" says nothing; the suite names the column
+                s = base  # a header such as "SR (%)" says nothing; the perturbation or the suite names the column
             if s in col_slugs.values():
                 s = f"{s}-{c.col}"
             col_slugs[c.col] = s
@@ -964,11 +982,14 @@ def build_rows(ctx: Context, paper: Paper, ev: Evidence, terms: Terms, reg: Regi
                 continue  # a group whose heading was printed on another page: its model is not on this page
             rest = re.sub(r"[()]", " ", GENERIC_VARIANT.sub("", r.variant)).strip(" +,;-")
             if rest and len(rest.split()) == 1:
-                # "π0" with variant "FAST" is the known model π0-FAST, printed as "π0 + FAST"
-                for cand in (f"{r.model}-{rest}", f"{r.model} {rest}", f"{r.model}+{rest}"):
-                    e2 = reg.find(cand, "model")
+                # "π0" with variant "FAST" is the known model π0-FAST, printed as "π0 + FAST"; "OpenVLA" with
+                # variant "OFT_m" is OpenVLA-OFT with variant "m", printed as "OpenVLA-OFT_m"
+                head = rest.split("_", 1)[0]
+                for word, left in ((rest, ""), (head, rest[len(head):].lstrip("_"))):
+                    cands = (f"{r.model}-{word}", f"{r.model} {word}", f"{r.model}+{word}")
+                    e2 = next((e for e in (reg.find(c, "model") for c in cands) if e is not None), None)
                     if e2 is not None:
-                        r.model, r.variant = e2.title, ""
+                        r.model, r.variant = e2.title, left
                         break
             m = entity("model", r.model)
             if m is None or r.row not in by_row:
@@ -976,6 +997,11 @@ def build_rows(ctx: Context, paper: Paper, ev: Evidence, terms: Terms, reg: Regi
             row = by_row[r.row]
             row_suite = (terms.resolve(r.suite, "benchmarks", "robotics")
                          if r.suite.strip() and row.grouped else None)
+            if row.grouped and " / " in row.label:
+                # the part after the slash names the row's suite or its average, not a variant of the model
+                part = normalize_name(row.label.split(" / ", 1)[1])
+                if normalize_name(r.variant) in {part, "spatial", "object", "goal", "long", "avg", "average", "mean"}:
+                    r.variant = ""
             if m.stored is None and "evidence" not in m.patch and names_in(row.label, [m.title, r.model]):
                 # a model named only in a table: its evidence is its name as the table prints it
                 for text in dict.fromkeys([row.label.strip(), clean_name(row.label)]):

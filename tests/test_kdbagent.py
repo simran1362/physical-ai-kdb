@@ -173,8 +173,22 @@ def test_rows_grouped_under_model_headings():
     assert all("OpenVLA" not in v for v in t31.columns.values())
     t32 = pages[1][2][0]
     rows = t32.numeric_rows()
-    assert rows[0].label == "Spatial" and rows[0].grouped  # its heading is on the page before
+    assert rows[0].label == "π 0 / Spatial" and rows[0].grouped  # its heading is at the foot of the page before
     assert rows[5].label.endswith("/ Spatial") and rows[10].label == "RIPT-VLA / Spatial"
     slugs = [table_slug(t) for t in candidate_tables(pdfread.read_pages(pdf))]
     assert "table-1" in slugs and "table-2" in slugs  # perturbation columns, no "LIBERO" printed
     assert "table-10" in slugs and "table-10-continued-2" in slugs
+
+
+def test_wide_table_with_drop_rows_is_one_table_and_charts_are_not_tables():
+    """LIBERO-Plus Table 1 prints a row of drops ("↓ 72.1") under each score; the arrows are not row labels, so
+    the table is not cut in two at the gutter. Its page-20 chart (axis ticks 100, 80, 60, ...) is no table."""
+    from kdbagent import pdfread
+    from kdbagent.ingest import candidate_tables
+
+    pdf = ROOT / "kdb" / "papers" / "2510.13626.pdf"
+    (_, _, tables), = pdfread.read_pages(pdf, [3])
+    assert len(tables) == 1 and len(tables[0].columns) == 8
+    assert [c for c in tables[0].numeric_rows()[0].values] == [f"c{i}" for i in range(1, 9)]
+    tids = [t.tid for t in candidate_tables(pdfread.read_pages(pdf))]
+    assert "p20-t1" not in tids
