@@ -16,7 +16,7 @@ from kdb_tools.actions import Failed
 from kdb_tools.export import ExportError, export
 from pydantic_ai.exceptions import AgentRunError
 
-from . import ask, history, ingest, show
+from . import ingest  # ask, history and show are imported by the commands that use them
 from . import lake as KL
 
 
@@ -38,6 +38,7 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--save", action="store_true", help="file the answer back into the lake as an Analysis row")
     e = sub.add_parser("export", help="write the lake into a folder to submit, such as your shared Drive folder")
     e.add_argument("out", type=Path)
+    sub.add_parser("standing", help="bring the answers of the standing queries in standing.yaml up to date")
     h = sub.add_parser("history", help="list earlier questions, answers and citations")
     h.add_argument("--paper", help="only the answers that cite this paper, by arXiv id such as 2406.09246")
     h.add_argument("--id", type=int, help="only this question, by its number")
@@ -49,11 +50,14 @@ def main(argv: list[str] | None = None) -> int:
     name = "lake init" if args.cmd == "lake" else args.cmd
     try:
         if args.cmd == "history":
+            from . import history
             print(history.listing(history.path_for(toml), args.paper, args.limit, args.id, args.conversation))
         elif args.cmd == "lake":
             for line in KL.init(toml, root, args.team):
                 print(line)
             print(f"the lake of {args.team} is ready")
+        elif args.cmd == "standing":
+            return _standing(toml, root)
         elif args.cmd == "export":
             print(f"exported to {export(KL.lake_config(toml), root, args.out)}")
         elif args.cmd == "ingest":
@@ -83,6 +87,11 @@ def _ingest(toml: Path, root: Path, args) -> int:
     try:
         done = ingest.ingest(ctx, args.pdf, config.model_from(cfg), config.settings_from(cfg), cfg.context,
                              origin=args.origin, version=args.version)
+        try:  # the standing queries follow every ingest; a failure there never undoes the ingest
+            from . import standing
+            standing.refresh(ctx, standing.load(standing.config_path(toml)))
+        except Exception as e:  # noqa: BLE001
+            print(f"standing queries were not refreshed: {type(e).__name__}: {e}", file=sys.stderr)
     finally:
         ctx.lake.close()
     print(f"{done.paper.arxiv_id}: {len(done.rows)} row edits; {done.usage}")
@@ -91,7 +100,25 @@ def _ingest(toml: Path, root: Path, args) -> int:
     return 1 if done.checked.errors else 0
 
 
+def _standing(toml: Path, root: Path) -> int:
+    from . import standing
+
+    queries = standing.load(standing.config_path(toml))
+    if not queries:
+        print(f"there are no standing queries in {standing.config_path(toml)}")
+        return 0
+    ctx = KL.open_context(toml, root)
+    try:
+        written = standing.refresh(ctx, queries, log=print)
+    finally:
+        ctx.lake.close()
+    print(f"{len(queries)} standing queries; {len(written)} answers changed")
+    return 0
+
+
 def _ask(toml: Path, root: Path, args) -> int:
+    from . import ask, history, show
+
     cfg = config.load(toml)
     guard.check(args.question, cfg.context)
     ctx = KL.open_context(toml, root, model=cfg.model)

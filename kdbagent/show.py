@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pdfplumber
 
-MARGIN_X, MARGIN_Y = 36, 54
+MARGIN_X, MARGIN_Y = 170, 70  # wide enough to show a value with its row label and column header
 
 
 def _pdf_for(root: Path, con, sha: str) -> Path | None:

@@ -1,0 +1,22 @@
+# Standing queries: each one's answer is an analyses row that every ingest brings up to date
+# (kdbagent/standing.py). A term filter includes every narrower term.
+queries:
+  - slug: pick-and-place-results
+    question: Which pick-and-place results does the kDB hold, including narrower tasks such as move near?
+    filters: {task: pick-and-place}
+  - slug: libero-results
+    question: Which results on the LIBERO benchmark does the kDB hold, suite by suite?
+    filters: {benchmark: LIBERO}
+  - slug: simpler-results
+    question: Which results on SIMPLER (SimplerEnv) does the kDB hold?
+    filters: {benchmark: SIMPLER}
+  - slug: calvin-results
+    question: Which results on the CALVIN benchmark does the kDB hold?
+    filters: {benchmark: CALVIN}
+  - slug: perturbed-results
+    question: Which results were measured under a perturbation?
+    filters: {perturbation: perturbation}
+  - slug: pretraining-datasets
+    question: Which models were pretrained on which datasets?
+    over: trained_on
+    filters: {role: pretraining}

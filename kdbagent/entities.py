@@ -36,6 +36,7 @@ def clean_name(name: str) -> str:
     t = re.sub(r"\((?:ours|our|ours, full|fine-?tuned|finetuned|scratch|from scratch|reproduced|re-?implemented|"
                r"reported|official)\)", "", t, flags=re.I)
     t = re.sub(r"\s+", " ", t).strip(" ,;:-")
+    t = re.sub(r"([πΠ])\s+(\d)", r"\1\2", t)  # "π 0" as PDF text often splits it is π0
     return t
 
 
