@@ -13,11 +13,13 @@ from pathlib import Path
 import duckdb
 from kdb_tools import config, guard
 from kdb_tools.actions import Failed
-from kdb_tools.export import ExportError, export
+from kdb_tools.export import ExportError
+
 from pydantic_ai.exceptions import AgentRunError
 
 from . import ingest  # ask, history and show are imported by the commands that use them
 from . import lake as KL
+from .export import export  # kdb_tools.export.export, with the catalog read after the lake is closed (Windows)
 
 
 def main(argv: list[str] | None = None) -> int:

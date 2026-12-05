@@ -4,7 +4,7 @@ Two submissions are in this repository. Each one is a git tag plus the lake expo
 
 | | Tag | Lake export | What it holds |
 |---|---|---|---|
-| Submission 1 | `submission-1` | `simran-S1SNAP` | the kDB built from the 30 papers of the library. No row cites 2510.13626 |
+| Submission 1 | `submission-1` | `simran-344` | the kDB built from the 30 papers of the library. No row cites 2510.13626 |
 | Submission 2 | `submission-2` | `simran-S2SNAP` | the same kDB after one `kdb ingest kdb/papers/2510.13626.pdf`, and `reports/findings.md` |
 
 ## Restore and check
