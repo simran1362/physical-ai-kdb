@@ -8,19 +8,53 @@ registered again) and UpsertObjects with a dry run first. Rows already in the la
 duplicated: a result's IRI comes from the paper, table, model, variant and column.
 
     uv run python scripts/tables_pass.py 2412.14058
+    uv run python scripts/tables_pass.py --replace 2411.19650   # also delete the rows the new reading drops
 """
 
 from __future__ import annotations
 
+import os
 import sys
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+REPO = Path(__file__).resolve().parents[1]
+ROOT = Path(os.environ.get("KDB_ROOT") or REPO)  # KDB_ROOT: a copy of the project, to try it on
+sys.path.insert(0, str(REPO))
 
 
-def main(ids: list[str]) -> int:
+def drop_stale(ctx, arxiv: str, kept: set[str]) -> list[str]:
+    """With --replace: the paper's results rows this reading did not produce, and the contested rows that name
+    them, are deleted with DeleteObjects (a reason in the action log)."""
+    from kdb_tools.actions.objects import DeleteObjects
+
+    base = ctx.iri_base
+    old = [r[0] for r in ctx.lake.con.execute("SELECT iri FROM results WHERE iri LIKE ?",
+                                              [f"{base}results/{arxiv}/%"]).fetchall()]
+    stale = sorted(set(old) - kept)
+    if not stale:
+        return []
+    cont = ctx.lake.con.execute("SELECT iri, claim, CAST(disputed_by AS VARCHAR) FROM contested").fetchall()
+    stale_set = set(stale)
+    bad_c = sorted(i for i, claim, disp in cont
+                   if claim.split("#")[0] in stale_set or any(s in (disp or "") for s in stale_set))
+    out = []
+    why = (f"the tables of arXiv {arxiv} were read again with a corrected table reader; this row was not "
+           "produced by the new reading (its conditions came from a row suite the reader gave by mistake)")
+    for cls, iris, reason in (("https://kdb.aegean.ai/vla/classes/contested", bad_c,
+                               f"it names a results row of arXiv {arxiv} that was deleted when its tables were read again"),
+                              ("https://kdb.aegean.ai/vla/classes/result", stale, why)):
+        if iris:
+            params = {"class_iri": cls, "iris": iris, "reason": reason}
+            DeleteObjects().submit(ctx, params, DeleteObjects().dry_run(ctx, params))
+            out += [f"deleted:{i}" for i in iris]
+    print(f"{arxiv}: deleted {len(stale)} stale results row(s) and {len(bad_c)} contested row(s)")
+    return out
+
+
+def main(argv: list[str]) -> int:
+    replace = "--replace" in argv
+    ids = [a for a in argv if not a.startswith("--")]
     from kdb_tools import config
     from kdb_tools.media import sha256_of
 
@@ -64,7 +98,9 @@ def main(ids: list[str]) -> int:
                 I.RegisterMedia().submit(ctx, {"path": f"annotated/{pdf.name}", "origin": "highlights by kdb ingest",
                                                "annotates": paper.sha256})
             written = I.submit_rows(ctx, rows)
-            checked = I.check(ctx, written)
+            if replace:
+                written += drop_stale(ctx, arxiv, set(rows.by_class["result"]))
+            checked = I.check(ctx, [w for w in written if not w.startswith("deleted:")])
             print(f"{arxiv}: {len(written)} row edits in {time.time() - t0:.0f}s; {usage.as_dict()}; "
                   f"{len(checked.errors)} check errors")
             for p in checked.errors:
