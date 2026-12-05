@@ -385,11 +385,14 @@ def make_table_agent(model, settings: dict | None = None, retries: int = 2) -> A
             _, why = resolve_column(terms, c)
             (problems.append(why) if why else cols.append(c))
         ids = {r.rid for r in t.numeric_rows()}
+        grouped = {r.rid for r in t.numeric_rows() if r.grouped}
         seen: dict[tuple[str, str], str] = {}
         for r in out.rows:
             if r.row not in ids:
                 problems.append(f"there is no row {r.row}")
                 continue
+            if r.row not in grouped:
+                r.suite = ""  # only a row the reader found under a group heading names its own suite
             name = clean_name(r.model)
             if not name:
                 continue
@@ -894,7 +897,8 @@ def build_rows(ctx: Context, paper: Paper, ev: Evidence, terms: Terms, reg: Regi
             if m is None or r.row not in by_row:
                 continue
             row = by_row[r.row]
-            row_suite = terms.resolve(r.suite, "benchmarks", "robotics") if r.suite.strip() else None
+            row_suite = (terms.resolve(r.suite, "benchmarks", "robotics")
+                         if r.suite.strip() and row.grouped else None)
             if m.stored is None and "evidence" not in m.patch and names_in(row.label, [m.title, r.model]):
                 # a model named only in a table: its evidence is its name as the table prints it
                 for text in dict.fromkeys([row.label.strip(), clean_name(row.label)]):
