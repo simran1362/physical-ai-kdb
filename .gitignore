@@ -5,3 +5,4 @@ __pycache__/
 lake/
 out/
 *.png
+.env
