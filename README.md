@@ -136,6 +136,21 @@ lake only with logged actions (UpsertObjects or DeleteObjects with a reason, a d
 
 ## Submissions
 
+### What Submission 1 holds
+
+| Table | Rows | Notes |
+|---|---|---|
+| papers | 30 | every paper of the library except 2510.13626, which is not even registered |
+| models | 114 | one row per model; aliases merged (ACT / Action Chunking with Transformers, MCIL, DiT, Eagle-2) |
+| datasets | 11 | each with a collection term and the sentence that says how its data was collected |
+| trained_on | 35 | 19 models on Open X-Embodiment, and BridgeData V2, DROID, LIBERO, CALVIN, Real Robot Benchmark |
+| results | 1267 | LIBERO 429, CALVIN 382, SIMPLER 456; 60 with trials stated in the paper, the rest `trials_reported=false` |
+| contested | 29 | a newer paper's number for the same model, conditions and column, different from the older paper's |
+| analyses | 6 | 5 standing-query answers (perturbed-results has no rows until LIBERO-Plus is ingested) and 1 answer saved with `ask --save` |
+
+okf-validate and okf-ground: 0 errors, 0 warnings. The question history is `history.sqlite`.
+
+
 * Submission 1: `uv run python scripts/build_library.py` (the 30 papers, oldest first), then
   `uv run kdb export "<Drive folder>"`. No row cites 2510.13626.
 * Submission 2: `uv run kdb ingest kdb/papers/2510.13626.pdf`, then `kdb export`. The changes are
