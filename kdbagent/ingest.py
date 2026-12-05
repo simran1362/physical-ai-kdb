@@ -1001,6 +1001,12 @@ def build_rows(ctx: Context, paper: Paper, ev: Evidence, terms: Terms, reg: Regi
             col_slugs[c.col] = s
         # a variant that only says the model was fine-tuned or trained from scratch is the paper's standard
         # setup, unless another row of the same model in the table is then the same setup
+        # a row labelled "Ours" that the reader left out (it is told to give no model for it when the paper
+        # presents none) still goes to the caption-baseline rule below
+        seen_rows = {r.row for r in reading.rows}
+        for tr in t.numeric_rows():
+            if tr.rid not in seen_rows and OURS_ROW.fullmatch((tr.label or "").strip()):
+                reading.rows.append(RowRead(row=tr.rid, model=""))
         plain: dict[str, str] = {}
         counts: dict[tuple[str, str], int] = {}
         for r in reading.rows:
