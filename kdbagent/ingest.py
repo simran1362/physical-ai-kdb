@@ -624,8 +624,8 @@ def own_from_tables(tables: list[pdfread.Table], reg: Registry) -> list[str]:
             if not OURS.search(r.label or ""):
                 continue
             name = clean_name(re.split(r"\s*\(", r.label, maxsplit=1)[0])
-            e = reg.find(name, "model")
-            if e is not None:
+            e = reg.find(name, "model") or (reg.find(name[:-1], "model") if name.endswith("s") else None)
+            if e is not None:  # "RoboVLMs (Ours)" is the row RoboVLM
                 out.append(e.title)
             elif usable_name("model", name) and normalize_name(name) not in GENERIC:
                 out.append(name)
