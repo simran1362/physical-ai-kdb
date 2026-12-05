@@ -40,6 +40,43 @@ def clean_name(name: str) -> str:
     return t
 
 
+STOP = {"with", "of", "the", "and", "for", "a", "an", "via", "on", "in", "to", "from", "by"}
+GENERIC_HEAD = {
+    "model": {"policy", "policies", "head", "heads", "method", "methods", "baseline", "baselines", "model", "models",
+              "network", "networks", "approach", "approaches", "variant", "variants", "agent", "agents"},
+    "dataset": {"data", "demonstrations", "trajectories", "episodes", "datasets", "mixture", "manipulators"},
+}
+
+
+def usable_name(kind: str, name: str) -> bool:
+    """Whether a name can title a model or dataset row: a proper name, not a phrase that describes one.
+
+    Refused: names with no capital letter and no digit ("policies", "robot demonstration data"), names that start
+    with a count ("6 state-of-the-art methods"), lowercase generic heads ("CNN-based diffusion policy"), more than
+    six words, and small capitals the PDF text split apart ("P ACK N ET")."""
+    n = clean_name(name)
+    words = n.split()
+    if not words or len(words) > 6:
+        return False
+    if not re.search(r"[A-Z0-9πΠ]", n):
+        return False
+    if re.match(r"\d+\s", n):
+        return False
+    if re.search(r"\b[A-Z] [A-Z]{2,}\b", n):
+        return False
+    if kind in GENERIC_HEAD and len(words) >= 2 and words[-1] in GENERIC_HEAD[kind]:
+        return False
+    return True
+
+
+def acronym(name: str) -> str:
+    """The initials of a name of two or more words, without small words: "Action Chunking with Transformers" is ACT."""
+    parts = [w for w in re.split(r"[\s\-]+", clean_name(name)) if w and w.lower() not in STOP]
+    if len(parts) < 2 or not all(re.match(r"[A-Za-z]", w) for w in parts):
+        return ""
+    return "".join(w[0] for w in parts).upper()
+
+
 @dataclass
 class Entity:
     kind: str  # paper, model, dataset
@@ -86,6 +123,20 @@ class Registry:
         e = self.entities[iri]
         return e if kind is None or e.kind == kind else None
 
+    def by_acronym(self, name: str, kind: str) -> Entity | None:
+        """The row of this kind that the name abbreviates or spells out: ACT and Action Chunking with Transformers."""
+        a = acronym(name)
+        if a and len(a) >= 2:
+            e = self.find(a, kind)
+            if e is not None:
+                return e
+        k = normalize_name(clean_name(name))
+        if 2 <= len(k) <= 6:
+            for e in self.entities.values():
+                if e.kind == kind and any(normalize_name(acronym(n)) == k for n in e.names() if acronym(n)):
+                    return e
+        return None
+
     def taken(self, name: str) -> Entity | None:
         """The entity of any kind that already has this name."""
         k = normalize_name(name)
@@ -99,12 +150,8 @@ class Registry:
             return None
         if k in self.index:
             other = self.entities[self.index[k]]
-            if other.kind == kind:
-                return other
-            suffix = {"model": " model", "dataset": " dataset"}.get(kind, "")
-            title = title + suffix
-            if not suffix or normalize_name(title) in self.index:
-                return None
+            # a name that already titles a row of another table ("SIMPLER", a dataset) does not make a second row
+            return other if other.kind == kind else None
         base = self.ctx.iri_base + TABLES[kind] + "/" + slug(title)
         iri, n = base, 2
         while iri in self.entities:

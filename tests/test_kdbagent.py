@@ -143,3 +143,18 @@ def test_history_records_and_filters_by_paper(tmp_path):
     assert n == 1
     assert "53.7" in history.listing(db, paper="2406.09246")
     assert "no earlier answer cites" in history.listing(db, paper="2510.13626")
+
+
+def test_usable_names_and_acronyms():
+    from kdbagent.entities import acronym, usable_name
+
+    for bad in ["policies", "separate policies", "6 state-of-the-art methods", "CNN-based diffusion policy",
+                "P ACK N ET", "conditional sequence-to-sequence variational autoencoder"]:
+        assert not usable_name("model", bad), bad
+    for good in ["Diffusion Policy", "π0", "OpenVLA-OFT", "RT-2-PaLI-X", "Octo-Base", "ER"]:
+        assert usable_name("model", good), good
+    assert not usable_name("dataset", "robot demonstration data")
+    assert usable_name("dataset", "Open X-Embodiment") and usable_name("dataset", "LIBERO-90")
+    assert acronym("Action Chunking with Transformers") == "ACT"
+    assert acronym("multi-context imitation learning") == "MCIL"
+    assert acronym("OpenVLA") == ""

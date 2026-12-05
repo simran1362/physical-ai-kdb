@@ -46,7 +46,7 @@ from pydantic import BaseModel, Field
 from pydantic_ai import Agent, ModelRetry, NativeOutput, RunContext
 
 from . import pdfread
-from .entities import Entity, Registry, clean_name, slug
+from .entities import Entity, Registry, clean_name, slug, usable_name
 from .evidence import Evidence
 from .terms import Terms, load_terms
 
@@ -720,6 +720,13 @@ def build_rows(ctx: Context, paper: Paper, ev: Evidence, terms: Terms, reg: Regi
         e = reg.find(name, kind)
         if e is not None:
             return e
+        if not usable_name(kind, name):
+            return None
+        e = reg.by_acronym(name, kind)
+        if e is not None:
+            if _alias_ok(name, paper_text):
+                reg.add_alias(e, name)
+            return e
         if reg.taken(name) is not None and reg.taken(name).kind != kind:
             other = reg.find(name + (" model" if kind == "model" else " dataset"), kind)
             if other is not None:
@@ -736,6 +743,8 @@ def build_rows(ctx: Context, paper: Paper, ev: Evidence, terms: Terms, reg: Regi
             elif e.stored.get(k) in (None, "", []) and k not in e.patch:
                 e.patch[k] = v
 
+    trained_names = {normalize_name(clean_name(t.dataset)) for chunk in facts for t in chunk.training}
+
     # models and datasets stated in sentences
     for chunk in facts:
         for m in chunk.models:
@@ -751,6 +760,9 @@ def build_rows(ctx: Context, paper: Paper, ev: Evidence, terms: Terms, reg: Regi
                 if normalize_name(clean_name(a)) != normalize_name(e.title) and _alias_ok(clean_name(a), paper_text):
                     reg.add_alias(e, a)
         for d in chunk.datasets:
+            if (terms.resolve(clean_name(d.name), "benchmarks") is not None and reg.find(d.name, "dataset") is None
+                    and normalize_name(clean_name(d.name)) not in trained_names):
+                continue  # a benchmark is a dataset only when the paper trains a model on its demonstrations
             e = entity("dataset", d.name)
             if e is None:
                 continue
