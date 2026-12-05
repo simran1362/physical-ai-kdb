@@ -321,6 +321,8 @@ def make_fact_agent(model, settings: dict | None = None, retries: int = 2,
             (problems.append(f"training {t.model} on {t.dataset}: {why}") if why else keep_t.append(t))
         if problems and _retrying(ctx):
             raise ModelRetry("Fix or drop these items and return all three lists again:\n- " + "\n- ".join(problems))
+        for pr in problems:
+            log(f"  dropped after the last retry: {pr[:200]}")
         return ChunkFacts(models=keep_m, datasets=keep_d, training=keep_t)
 
     return agent
@@ -648,6 +650,42 @@ class Rows:
             cur.update({k: v for k, v in row.items() if v is not None})
 
 
+COLLECTION_ORDER = [  # the most specific first; each needs words that say how the data was gathered
+    ("teleoperation", r"tele-?operat|teleop|\bVR\b|virtual reality|spacemouse|space mouse|joystick|puppet|leader arm|"
+                      r"remote(ly)? control"),
+    ("scripted-policy", r"script(ed)? (policy|policies|controller)|scripted|motion planner|hand-?(designed|crafted|coded) polic"),
+    ("simulated", r"(collected|generated|gathered|recorded) (entirely |purely |only )?in simulation|"
+                  r"simulated (demonstrations|episodes|trajectories|data)"),
+    ("programmatically-generated", r"procedurally generated|programmatically generated|automatically generated"),
+    ("human-collected", r"human (demonstrat|operator|teleop|collect)|collected by (human|people|operators)|"
+                        r"human-collected|demonstrations (provided|collected) by"),
+    ("cross-embodiment-pooling", r"(\d+|multiple|many|different|diverse) (robot )?(embodiments|robot types|robot platforms|robots)"
+                                 r"[^.]{0,60}(pool|aggregat|combin|collect|merg|unif|from)|"
+                                 r"(pool|aggregat|combin|merg|unif)[^.]{0,60}(embodiments|robot types|robot platforms)"),
+]
+
+
+COLLECT_VERB = re.compile(r"collect|gather|record|crowdsourc|contain|consist|compris|teleoperat", re.I)
+
+
+def infer_collection(ev: Evidence, terms: Terms, names: list[str]) -> tuple[str, int, str] | None:
+    """A sentence of the paper that names the dataset and says how its data was collected: the COLLECTION
+    term, the page and the sentence. Found by code, so it never guesses: no such sentence, no row."""
+    for slug_, pat in COLLECTION_ORDER:
+        iri = next((t.iri for t in terms.of("collection", "datasets") if t.iri.rsplit("/", 1)[-1] == slug_), None)
+        if iri is None:
+            continue
+        for n in range(1, ev.pages + 1):
+            for sent in ev.sentences(n):
+                if len(sent) > 350 or not names_in(sent, names) or not re.search(pat, sent, re.I):
+                    continue
+                if not COLLECT_VERB.search(sent):
+                    continue
+                if ev.locate(n, sent):
+                    return iri, n, sent
+    return None
+
+
 def norm_text(s: str) -> str:
     return re.sub(r"\s+", " ", s).strip().lower()
 
@@ -730,12 +768,23 @@ def build_rows(ctx: Context, paper: Paper, ev: Evidence, terms: Terms, reg: Regi
             if d is None:
                 d = entity("dataset", t.dataset)
                 if d is not None and d.stored is None and not d.patch.get("collection"):
-                    # A dataset named only in a training sentence: its collection is unknown, so no row.
-                    reg.entities.pop(d.iri, None)
-                    reg.index = {k: v for k, v in reg.index.items() if v != d.iri}
-                    d = None
+                    # A dataset named only in a training sentence: its row needs a sentence of the paper
+                    # that names it and says how its data was collected.
+                    found = infer_collection(ev, terms, [d.title, t.dataset])
+                    if found is not None:
+                        label_iri, page, quote = found
+                        cref = ev.quote_ref(page, quote, f"dataset {d.title}: how it was collected")
+                        if cref is not None:
+                            d.patch.update({"collection": [label_iri], "evidence": [cref]})
+                    if not d.patch.get("collection"):
+                        reg.entities.pop(d.iri, None)
+                        reg.index = {k: v for k, v in reg.index.items() if v != d.iri}
+                        d = None
             role = terms.resolve(t.role, "roles", "datasets")
             if m is None or d is None or role is None:
+                why = ("no model" if m is None else "no dataset row (no sentence says how its data was collected)"
+                       if d is None else f"role {t.role!r}")
+                log(f"  training link {t.model} -> {t.dataset} dropped: {why}")
                 continue
             iri = ctx.iri_base + f"trained-on/{m.iri.rsplit('/', 1)[-1]}/{d.iri.rsplit('/', 1)[-1]}"
             if iri in rows.by_class["trained_on"] or _exists(ctx, "trained_on", iri):
