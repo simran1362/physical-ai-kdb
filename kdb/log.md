@@ -14,3 +14,4 @@
 * **SeedOntology** (piyus): seeded the datasets ontology, 8 pages written
 * **SeedOntology** (piyus): seeded the robotics ontology, 31 pages written
 * **SeedOntology** (piyus): seeded the vla-datasets ontology, 8 pages written
+* **SeedOntology** (piyus): seeded the simran-robotics ontology, 8 pages written

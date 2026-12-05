@@ -1,0 +1,82 @@
+# Robotics terms that the library needs and the seed ontology lacks, for team simran.
+#
+# Results on SIMPLER and CALVIN need a task suite like every other result, and the seed has none for
+# them: SIMPLER reports each policy under two evaluation setups (Visual Matching and Variant
+# Aggregation), and CALVIN under three combinations of training and test environments. Two SIMPLER
+# Google Robot tasks also need task terms of their own. Every scope sentence cites a quote that
+# okf-seed finds and highlights in our copy of the paper.
+domain: simran-robotics
+title: Team simran robotics terms
+description: Task suites of SIMPLER and CALVIN and two SIMPLER tasks, which the library needs and the seed ontology lacks.
+base_iri: https://kdb.aegean.ai/vla/simran/robotics/
+extends: [robotics]
+papers:
+  simpler: '2405.05941'
+  calvin: '2112.03227'
+
+terms:
+  # ---- SIMPLER evaluation setups (task suites of SIMPLER) ----
+  - slug: simpler-visual-matching
+    kind: benchmarks
+    pref_label: SIMPLER Visual Matching
+    alt_labels: [Visual Matching, VisMatch, SIMPLER-VM, SimplerEnv Visual Matching]
+    broader: [robotics/benchmarks/simpler]
+    scope:
+      - text: Visual Matching is SIMPLER's main evaluation setup, which matches the simulated scene to the real one and correlates strongly with real-world performance.
+        quote: {paper: simpler, page: 7, text: "SIMPLER environments with the “Visual Matching” evaluation setup show strong correlation to real policy performance."}
+
+  - slug: simpler-variant-aggregation
+    kind: benchmarks
+    pref_label: SIMPLER Variant Aggregation
+    alt_labels: [Variant Aggregation, VarAgg, SIMPLER-VA, SimplerEnv Variant Aggregation]
+    broader: [robotics/benchmarks/simpler]
+    scope:
+      - text: Variant Aggregation is SIMPLER's alternative evaluation setup, which averages over randomized scene variations instead of matching the real scene.
+        quote: {paper: simpler, page: 6, text: "We empirically compare this randomization approach, which we denote as Variant Aggregation, to our main Visual Matching method in Section VI."}
+
+  # ---- CALVIN training and test environments (task suites of CALVIN) ----
+  - slug: calvin-d-d
+    kind: benchmarks
+    pref_label: CALVIN D→D
+    alt_labels: [D→D, D->D, CALVIN D-D, CALVIN single environment]
+    broader: [robotics/benchmarks/calvin]
+    scope:
+      - text: In the D→D split of CALVIN a policy is trained and evaluated in the same single environment.
+        quote: {paper: calvin, page: 4, text: "Single Environment : Training in a single environment and evaluating the policy in the same environment."}
+
+  - slug: calvin-abcd-d
+    kind: benchmarks
+    pref_label: CALVIN ABCD→D
+    alt_labels: [ABCD→D, ABCD->D, CALVIN ABCD-D, CALVIN multi environment]
+    broader: [robotics/benchmarks/calvin]
+    scope:
+      - text: In the ABCD→D split of CALVIN a policy is trained in all four environments and evaluated in one of them.
+        quote: {paper: calvin, page: 4, text: "Multi Environment : Training in all four environments and evaluating the policy in one of them."}
+
+  - slug: calvin-abc-d
+    kind: benchmarks
+    pref_label: CALVIN ABC→D
+    alt_labels: [ABC→D, ABC->D, CALVIN ABC-D, CALVIN zero-shot multi environment]
+    broader: [robotics/benchmarks/calvin]
+    scope:
+      - text: In the ABC→D split of CALVIN a policy is trained in three environments and evaluated zero-shot in the fourth, unseen one.
+        quote: {paper: calvin, page: 5, text: "we include a challenging zero-shot evaluation by training in three environments and evaluating the policy in the fourth unseen one."}
+
+  # ---- SIMPLER Google Robot tasks ----
+  - slug: object-picking
+    kind: tasks
+    pref_label: Object picking
+    alt_labels: [pick coke can, pick up the coke can, grasp and lift]
+    broader: [robotics/tasks/manipulation]
+    scope:
+      - text: In an object picking task, such as SIMPLER's pick coke can, the robot grasps an object and lifts it up.
+        quote: {paper: simpler, page: 16, text: "The robot is instructed to grasp the empty coke can on the table and lift it up."}
+
+  - slug: move-near
+    kind: tasks
+    pref_label: Move near
+    alt_labels: ["move object near another", "move {obj1} near {obj2}"]
+    broader: [robotics/tasks/pick-and-place]
+    scope:
+      - text: In SIMPLER's move near task the robot moves a source object next to a target object while a third object distracts it.
+        quote: {paper: simpler, page: 16, text: "In each trial, one object serves as the source object, one serves as the target, and the other serves as the distractor"}
