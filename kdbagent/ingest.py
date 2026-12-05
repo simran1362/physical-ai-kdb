@@ -140,6 +140,7 @@ class RowRead(BaseModel):
     row: str = Field(description="the row id, such as r1")
     model: str = Field(description="the model whose scores the row reports; empty when the row is not a model")
     variant: str = Field(default="", description="what sets this row apart from the model's standard setup; empty for the standard model")
+    suite: str = Field(default="", description="a SUITE label when the row label, not the column, names the suite (a row 'OpenVLA / Spatial'); else empty")
 
 
 class TableRead(BaseModel):
@@ -179,6 +180,8 @@ For every column give keep. keep is false for a column that is not a score of a 
 - what: the column header in a few words.
 
 For every row give model: the model whose scores the row reports, written without citation brackets and without words such as (fine-tuned), (scratch) or (ours). Resolve "Ours", "Our model" or a row of the paper's own method to the paper's own model named in the prompt. Use a name from KNOWN MODELS when the row is that model. Give model "" for a row that is not one model (a heading, an empty label, an average over models). variant: what sets this row apart from the model's standard setup in this paper, such as "zero-shot", "w/o wrist camera" or "third-person image only"; "" for the standard model. When the same model appears in several rows, give each row a different variant taken from its label or its section heading.
+
+Some tables print their rows in groups under a model heading; their labels read "<model> / <row>", such as "OpenVLA / Spatial" or "OpenVLA / Avg". For such a row, model is the model before the slash, and suite is the SUITE label the part after the slash names (Spatial is LIBERO-Spatial, Object LIBERO-Object, Goal LIBERO-Goal, Long LIBERO-Long); for an average row (Avg, Average, Mean) leave suite empty. Leave suite empty for every row of any other table. A row whose label has no model (only "Spatial" or "Avg" in a table of such groups) gets model "".
 
 trials: if a sentence on the page, such as the caption, says how many trials stand behind each number, give that sentence copied exactly with its page and the number; else null.
 """
@@ -390,7 +393,10 @@ def make_table_agent(model, settings: dict | None = None, retries: int = 2) -> A
             name = clean_name(r.model)
             if not name:
                 continue
-            key = (normalize_name(name), normalize_name(r.variant))
+            if r.suite.strip() and terms.resolve(r.suite, "benchmarks", "robotics") is None:
+                problems.append(f"row {r.row}: suite {r.suite!r} is not a SUITE label")
+                continue
+            key = (normalize_name(name), normalize_name(r.variant), normalize_name(r.suite))
             if key in seen:
                 problems.append(f"rows {seen[key]} and {r.row} both say model {name!r} with variant {r.variant!r}; "
                                 "give each a different variant from its label or section heading")
@@ -870,10 +876,13 @@ def build_rows(ctx: Context, paper: Paper, ev: Evidence, terms: Terms, reg: Regi
             if counts[(normalize_name(clean_name(r.model)), normalize_name(plain[r.row]))] == 1:
                 r.variant = plain[r.row]
         for r in reading.rows:
+            if r.row in by_row and by_row[r.row].grouped and " / " not in by_row[r.row].label:
+                continue  # a group whose heading was printed on another page: its model is not on this page
             m = entity("model", r.model)
             if m is None or r.row not in by_row:
                 continue
             row = by_row[r.row]
+            row_suite = terms.resolve(r.suite, "benchmarks", "robotics") if r.suite.strip() else None
             if m.stored is None and "evidence" not in m.patch and names_in(row.label, [m.title, r.model]):
                 # a model named only in a table: its evidence is its name as the table prints it
                 for text in dict.fromkeys([row.label.strip(), clean_name(row.label)]):
@@ -886,6 +895,9 @@ def build_rows(ctx: Context, paper: Paper, ev: Evidence, terms: Terms, reg: Regi
                 r.variant = f"part {t.part} of {t.label}" + (f", {t.part_heading[:90]}" if t.part_heading else "")
             vslug = slug(r.variant)[:60].strip("-") if r.variant.strip() else "standard"
             for c in reading.columns:
+                if row_suite is not None:
+                    # the row names the suite (a group of rows under a model heading): it replaces the column's
+                    c = c.model_copy(update={"suite": terms.label(row_suite)})
                 cond, why = resolve_column(terms, c)
                 cell = row.values.get(c.col)
                 if cond is None or cell is None:
@@ -893,7 +905,8 @@ def build_rows(ctx: Context, paper: Paper, ev: Evidence, terms: Terms, reg: Regi
                 value = pdfread.cell_value(cell.text)
                 if value is None:
                     continue
-                iri = ctx.iri_base + f"results/{arxiv}/{tslug}/{m.iri.rsplit('/', 1)[-1]}/{vslug}/{col_slugs[c.col]}"
+                cslug = col_slugs[c.col] if row_suite is None else f"{slug(terms.label(row_suite))}-{col_slugs[c.col]}"
+                iri = ctx.iri_base + f"results/{arxiv}/{tslug}/{m.iri.rsplit('/', 1)[-1]}/{vslug}/{cslug}"
                 if iri in rows.by_class["result"]:
                     continue
                 vref = ev.value_ref(t.page, value, cell.box, f"{tslug} {m.title} {c.what}")

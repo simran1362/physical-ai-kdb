@@ -86,6 +86,7 @@ class TableRow:
     label: str
     values: dict[str, Cell] = field(default_factory=dict)  # column id -> cell
     section: bool = False  # a line inside the table with no values, such as a group heading
+    grouped: bool = False  # the table prints its rows in groups under headings; the label starts with the heading
 
 
 @dataclass
@@ -552,10 +553,16 @@ def _table(page, page_no: int, lines: list[Line], region: list[Line], n: int, g:
                     headers[cid].append(" ".join(x.text for x in part))
 
     rows: list[TableRow] = []
+    heads_before = -1  # how many header lines there were when the first row with numbers came
+    head_counts: dict[str, int] = {}
+    marks: list[tuple[int, str]] = []  # (rows so far, text): one-cell lines between rows, perhaps group headings
     for ln, cells in rows_cells:
         if ln.top < first_numeric_top - 0.5:
             add_header_words(ln.words)
             continue
+        if heads_before < 0:
+            heads_before = len(header_lines)
+            head_counts = {cid: len(v) for cid, v in headers.items()}
         label_cells = [c for c in cells if c.box[2] <= first_col_left + 8 or
                        (_cell_value(c.text) is None and column_of(c.center) is None)]
         value_cells = [c for c in cells if c not in label_cells]
@@ -569,12 +576,15 @@ def _table(page, page_no: int, lines: list[Line], region: list[Line], n: int, g:
         label = " ".join(c.text for c in sorted(label_cells, key=lambda c: c.box[0]))
         has_value = any(_cell_value(c.text) is not None for c in values.values())
         if not has_value:
+            if len(cells) == 1 and any(not r.section for r in rows):
+                marks.append((sum(1 for r in rows if not r.section), cells[0].text.strip()))
             if values and not label:
                 add_header_words([w for w in ln.words if w.x0 >= first_col_left])
             elif label or values:
                 rows.append(TableRow("", " ".join(c.text for c in cells), {}, section=True))
             continue
         rows.append(TableRow(f"r{sum(1 for r in rows if not r.section) + 1}", label, values))
+    _group_rows(rows, marks, header_lines, heads_before, headers, head_counts)
     caption, label, cap_lines = _caption(lines, region, g, caps)
     all_lines = region + cap_lines
     box = (min(ln.x0 for ln in all_lines), min(ln.top for ln in all_lines),
@@ -589,6 +599,47 @@ def _table(page, page_no: int, lines: list[Line], region: list[Line], n: int, g:
     t = Table(f"p{page_no}-t{n}", page_no, caption, label, columns, rows, box)
     t.header_lines = header_lines
     return t
+
+
+def _group_rows(rows: list[TableRow], marks: list[tuple[int, str]], header_lines: list[str], heads_before: int,
+                headers: dict[str, list[str]], head_counts: dict[str, int]) -> None:
+    """Rows printed in groups under a one-line heading, such as a model's name above its rows Spatial, Object,
+    Goal, Long and Avg: each row's label becomes "<heading> / <label>". Only when every group has the same
+    labels in the same order, so a table of any other shape is left as it was read."""
+    body = [r for r in rows if not r.section]
+    labels = [r.label.strip() for r in body]
+    if not marks or len(set(labels)) == len(labels) or not all(labels):
+        return
+    heads: list[tuple[int, str | None]] = list(marks)
+    if heads[0][0] > 0:
+        # the first heading sits above the first row with numbers, so it was read as a header line; on a page
+        # that continues a table, the first group's heading was printed on the page before: it stays unnamed
+        if heads_before >= 2 and " | " not in header_lines[heads_before - 1]:
+            heads.insert(0, (0, header_lines[heads_before - 1].strip()))
+        else:
+            heads.insert(0, (0, None))
+    starts = [i for i, _ in heads]
+    if starts[0] != 0 or len(set(starts)) != len(starts):
+        return
+    bounds = starts + [len(body)]
+    groups = [labels[a:b] for a, b in zip(bounds, bounds[1:])]
+    if len(groups) < 2 or any(g != groups[0] for g in groups) or len(groups[0]) < 2:
+        return
+    if sum(1 for _, text in heads if text) < 2:
+        return
+    for (a, text), b in zip(heads, bounds[1:]):
+        for r in body[a:b]:
+            r.label = f"{text} / {r.label}" if text else r.label
+            r.grouped = True
+    # the headings were read as header text: what came after the first row with numbers, and the first heading
+    first = heads[0][1] if heads[0][0] == 0 and marks[0][0] > 0 else None
+    del header_lines[heads_before:]
+    if first and header_lines and header_lines[-1].strip() == first:
+        header_lines.pop()
+    for cid in headers:
+        del headers[cid][head_counts.get(cid, 0):]
+        if first:
+            headers[cid] = [h for h in headers[cid] if h.strip() != first]
 
 
 STRICT = re.compile(r"^\(?(?P<num>[-+]?(?:\d+(?:\.\d+)?|\.\d+))\)?\s*[%*†‡∗]*\s*"

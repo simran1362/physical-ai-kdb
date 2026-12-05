@@ -158,3 +158,23 @@ def test_usable_names_and_acronyms():
     assert acronym("Action Chunking with Transformers") == "ACT"
     assert acronym("multi-context imitation learning") == "MCIL"
     assert acronym("OpenVLA") == ""
+
+
+def test_rows_grouped_under_model_headings():
+    """LIBERO-Plus Table 10 prints each model's name above its rows Spatial, Object, Goal, Long and Avg."""
+    from kdbagent import pdfread
+    from kdbagent.ingest import candidate_tables, table_slug
+
+    pdf = ROOT / "kdb" / "papers" / "2510.13626.pdf"
+    pages = pdfread.read_pages(pdf, [31, 32])
+    t31 = pages[0][2][0]
+    labels = [r.label for r in t31.numeric_rows()]
+    assert labels[0] == "OpenVLA / Spatial" and labels[5] == "OpenVLA-OFT / Spatial" and labels[9] == "OpenVLA-OFT / Avg"
+    assert all("OpenVLA" not in v for v in t31.columns.values())
+    t32 = pages[1][2][0]
+    rows = t32.numeric_rows()
+    assert rows[0].label == "Spatial" and rows[0].grouped  # its heading is on the page before
+    assert rows[5].label.endswith("/ Spatial") and rows[10].label == "RIPT-VLA / Spatial"
+    slugs = [table_slug(t) for t in candidate_tables(pdfread.read_pages(pdf))]
+    assert "table-1" in slugs and "table-2" in slugs  # perturbation columns, no "LIBERO" printed
+    assert "table-10" in slugs and "table-10-continued-2" in slugs
