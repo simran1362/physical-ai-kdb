@@ -59,6 +59,8 @@ VLA_TERM = "https://kdb.aegean.ai/robotics/models/vision-language-action-model"
 ROBOTICS = "https://kdb.aegean.ai/robotics/"
 BENCHMARK_WORDS = re.compile(r"LIBERO|SIMPLER|Simpler|CALVIN|Calvin|Google Robot|WidowX|Visual Matching|"
                              r"Variant Aggregation|ABC\s*→|ABCD|Spatial|LIBERO-Plus", re.I)
+# a LIBERO-Plus table names its perturbation dimensions as columns and may never print "LIBERO"
+PERTURBATION_HEADERS = re.compile(r"\b(Camera|Robot|Language|Light|Background|Noise|Layout)\b")
 REFERENCES = re.compile(r"^\s*(?:[IVX]+\.?\s*|\d+\.?\s*)?(References|REFERENCES|Bibliography)\s*$", re.M)
 DEFAULT_EMBODIMENT = {"libero": "franka-panda", "calvin": "franka-panda"}
 LIBERO_TASK = {"libero-spatial": "tasks/pick-and-place", "libero-object": "tasks/pick-and-place",
@@ -172,6 +174,7 @@ For every column give keep. keep is false for a column that is not a score of a 
 - task: one TASK label for what the robot does in that column.
 - embodiment: one ROBOT label for the robot evaluated (LIBERO and CALVIN use the Franka Emika Panda).
 - perturbation: one PERTURBATION label when the column measures a perturbed condition, else empty.
+  LIBERO-Plus tables have a column for each perturbation dimension: Camera, Robot (initial state), Language, Light, Background, Noise (sensor noise) and Layout (object layout). Each is suite LIBERO-Plus with the matching PERTURBATION label. A Total or average column over the dimensions is suite LIBERO-Plus with the general PERTURBATION label (Perturbation). A column of unperturbed scores, headed Original or Clean, is suite LIBERO with no perturbation.
 - metric: "success rate (%)" for success rates; for CALVIN columns 1-5 "success rate of completing N tasks in a row" with N; "average length" for Avg. Len.
 - what: the column header in a few words.
 
@@ -579,10 +582,19 @@ def read_facts(agent, ev: Evidence, pages: list[tuple[int, str, list]], body: li
 
 def candidate_tables(pages: list[tuple[int, str, list]]) -> list[pdfread.Table]:
     out = []
+    seen: dict[str, int] = {}
+    for _, _, tables in pages:
+        for t in tables:
+            # a table continued on a later page ("Table 10 (continued)") keeps its label; its rows get their own slug
+            s = table_slug(t)
+            seen[s] = seen.get(s, 0) + 1
+            if seen[s] > 1:
+                t.continued = seen[s]
     for _, _, tables in pages:
         for t in tables:
             blob = " ".join([t.caption, *t.header_lines, *t.columns.values(), *(r.label for r in t.rows)])
-            if not BENCHMARK_WORDS.search(blob):
+            heads = " ".join([*t.header_lines, *t.columns.values()])
+            if not BENCHMARK_WORDS.search(blob) and len(set(PERTURBATION_HEADERS.findall(heads))) < 3:
                 continue
             if len(t.numeric_rows()) < 2 or not any(r.label.strip() for r in t.numeric_rows()):
                 continue
@@ -632,7 +644,9 @@ def table_slug(t: pdfread.Table) -> str:
     if t.label:
         num = t.label.split()[-1].rstrip(".:")
         r = roman(num)
-        return f"table-{r if r else slug(num)}" + (f"-part-{t.part}" if t.part > 1 else "")
+        cont = getattr(t, "continued", 0)
+        return (f"table-{r if r else slug(num)}" + (f"-part-{t.part}" if t.part > 1 else "")
+                + (f"-continued-{cont}" if cont > 1 else ""))
     return t.tid
 
 
@@ -970,7 +984,9 @@ def col_key(column: str) -> str:
     """A column of a results table by its distinctive words, so "Spatial", "LIBERO-Spatial SR (%)" and
     "Spatial SR" are the same column; an average column is "average"."""
     words = [w for w in column.split("-") if w]
-    avg = any(w in ("avg", "average", "mean", "overall") for w in words)
+    # "Original" and "Clean" columns of a perturbation study are the unperturbed average over the suites
+    avg = any(w in ("avg", "average", "mean", "overall", "original", "clean", "unperturbed") for w in words)
+    words = [w for w in words if w not in ("original", "clean", "unperturbed")]
     rest = [w for w in words if w not in COL_NOISE and not re.fullmatch(r"c\d+", w)]
     return "-".join(rest) if rest else ("average" if avg else column)
 
