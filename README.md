@@ -118,6 +118,22 @@ the answer. For each citation it prints the paper, page and quote or value.
   write, okf-validate and okf-ground run on the row, and a failing row is reverted with
   RevertAction, so nothing is saved.
 
+## Repair scripts
+
+The reader and the naming rules improved while the library was being built. These scripts bring rows
+written by an earlier version up to the current rules. Each one prints its plan first and changes the
+lake only with logged actions (UpsertObjects or DeleteObjects with a reason, a dry run first):
+
+| Script | What it does |
+|---|---|
+| `scripts/tables_pass.py [--replace] [--only <tables>] <ids>` | runs only the table step of ingest again (all tables, or the table slugs `--only` names); `--replace` deletes the results rows the new reading no longer produces, and the contested rows that name them |
+| `scripts/training_pass.py <ids>` | runs only the training-sentence pass, adding trained_on rows (and dataset rows with a collection sentence) |
+| `scripts/trials_pass.py [--apply]` | adds trials (and the sentence that states them) to results rows of papers ingested before ingest read trials sentences by code |
+| `scripts/recontest.py [--apply]` | works out every paper's contested rows again from the stored results, with ingest's own rule |
+| `scripts/curate.py [--apply]` | deletes model and dataset rows whose title is not a proper name, or that `curation.yaml` lists, and merges rows that are one thing (an acronym and its spelled-out name, the pairs in `curation.yaml`) |
+| `scripts/findings.py <snapA> <snapB> <revA> <revB>` | drafts the findings report from the lake snapshots, the action log and git |
+| `scripts/package.py <tag> <export> <zip>` | packs a submission: `git archive` of the tag plus the lake export, after checking every hash of the export |
+
 ## Submissions
 
 * Submission 1: `uv run python scripts/build_library.py` (the 30 papers, oldest first), then

@@ -53,10 +53,12 @@ def usable_name(kind: str, name: str) -> bool:
 
     Refused: names with no capital letter and no digit ("policies", "robot demonstration data"), names that start
     with a count ("6 state-of-the-art methods"), lowercase generic heads ("CNN-based diffusion policy"), more than
-    six words, and small capitals the PDF text split apart ("P ACK N ET")."""
+    six words, single letters, and small capitals the PDF text split apart ("P ACK N ET")."""
     n = clean_name(name)
     words = n.split()
     if not words or len(words) > 6:
+        return False
+    if len(re.sub(r"[\W_]", "", n)) < 2:  # a single letter ("V") is a fragment, not a name
         return False
     if not re.search(r"[A-Z0-9πΠ]", n):
         return False

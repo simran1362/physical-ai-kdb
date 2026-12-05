@@ -9,6 +9,7 @@ duplicated: a result's IRI comes from the paper, table, model, variant and colum
 
     uv run python scripts/tables_pass.py 2412.14058
     uv run python scripts/tables_pass.py --replace 2411.19650   # also delete the rows the new reading drops
+    uv run python scripts/tables_pass.py --replace --only table-1-part-2,table-1-part-3 2502.19645   # some tables
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ ROOT = Path(os.environ.get("KDB_ROOT") or REPO)  # KDB_ROOT: a copy of the proje
 sys.path.insert(0, str(REPO))
 
 
-def drop_stale(ctx, arxiv: str, kept: set[str]) -> list[str]:
+def drop_stale(ctx, arxiv: str, kept: set[str], only: list[str] | None = None) -> list[str]:
     """With --replace: the paper's results rows this reading did not produce, and the contested rows that name
     them, are deleted with DeleteObjects (a reason in the action log)."""
     from kdb_tools.actions.objects import DeleteObjects
@@ -31,6 +32,8 @@ def drop_stale(ctx, arxiv: str, kept: set[str]) -> list[str]:
     base = ctx.iri_base
     old = [r[0] for r in ctx.lake.con.execute("SELECT iri FROM results WHERE iri LIKE ?",
                                               [f"{base}results/{arxiv}/%"]).fetchall()]
+    if only:  # only the rows of the tables read again
+        old = [i for i in old if any(i.startswith(f"{base}results/{arxiv}/{t}/") for t in only)]
     stale = sorted(set(old) - kept)
     if not stale:
         return []
@@ -54,6 +57,11 @@ def drop_stale(ctx, arxiv: str, kept: set[str]) -> list[str]:
 
 def main(argv: list[str]) -> int:
     replace = "--replace" in argv
+    only = None
+    if "--only" in argv:
+        k = argv.index("--only")
+        only = argv[k + 1].split(",")
+        argv = argv[:k] + argv[k + 2:]
     ids = [a for a in argv if not a.startswith("--")]
     from kdb_tools import config
     from kdb_tools.media import sha256_of
@@ -85,6 +93,10 @@ def main(argv: list[str]) -> int:
             if prefix and reg.find(prefix, "model") is not None:
                 own = [reg.find(prefix, "model").title]
             tables = I.candidate_tables(pages)
+            if not own:
+                own = I.own_from_tables(tables, reg)
+            if only:
+                tables = [t for t in tables if I.table_slug(t) in only]
             I.log(f"{arxiv}: {len(tables)} candidate results table(s); the paper's model: {', '.join(own) or '?'}")
             agent = I.make_table_agent(model, settings)
             readings = I.read_tables(agent, ev, tables, title, own, reg, terms, cfg.context, usage)
@@ -99,7 +111,7 @@ def main(argv: list[str]) -> int:
                                                "annotates": paper.sha256})
             written = I.submit_rows(ctx, rows)
             if replace:
-                written += drop_stale(ctx, arxiv, set(rows.by_class["result"]))
+                written += drop_stale(ctx, arxiv, set(rows.by_class["result"]), only)
             checked = I.check(ctx, [w for w in written if not w.startswith("deleted:")])
             print(f"{arxiv}: {len(written)} row edits in {time.time() - t0:.0f}s; {usage.as_dict()}; "
                   f"{len(checked.errors)} check errors")

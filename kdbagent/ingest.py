@@ -46,7 +46,7 @@ from pydantic import BaseModel, Field
 from pydantic_ai import Agent, ModelRetry, NativeOutput, RunContext
 
 from . import pdfread
-from .entities import Entity, Registry, clean_name, slug, usable_name
+from .entities import GENERIC, Entity, Registry, clean_name, slug, usable_name
 from .evidence import Evidence
 from .terms import Terms, load_terms
 
@@ -612,6 +612,26 @@ def candidate_tables(pages: list[tuple[int, str, list]]) -> list[pdfread.Table]:
     return out[:MAX_TABLES]
 
 
+OURS = re.compile(r"\((?:ours|our method|our model)\)", re.I)
+
+
+def own_from_tables(tables: list[pdfread.Table], reg: Registry) -> list[str]:
+    """The paper's own model, read from the rows its tables mark "(ours)": the name before the first
+    parenthesis, as a known model or a usable name. Used when the facts gave no model presented here."""
+    out: list[str] = []
+    for t in tables:
+        for r in t.rows:
+            if not OURS.search(r.label or ""):
+                continue
+            name = clean_name(re.split(r"\s*\(", r.label, maxsplit=1)[0])
+            e = reg.find(name, "model")
+            if e is not None:
+                out.append(e.title)
+            elif usable_name("model", name) and normalize_name(name) not in GENERIC:
+                out.append(name)
+    return list(dict.fromkeys(out))[:2]
+
+
 def read_tables(agent, ev: Evidence, tables: list[pdfread.Table], title: str, own: list[str], reg: Registry,
                 terms: Terms, context: int, usage: Usage) -> list[tuple[pdfread.Table, TableRead]]:
     menus = (f"SUITE labels:\n{terms.menu('benchmarks', 'robotics')}\n"
@@ -688,6 +708,46 @@ COLLECTION_ORDER = [  # the most specific first; each needs words that say how t
                                  r"[^.]{0,60}(pool|aggregat|combin|collect|merg|unif|from)|"
                                  r"(pool|aggregat|combin|merg|unif)[^.]{0,60}(embodiments|robot types|robot platforms)"),
 ]
+
+
+TRIALS_PER_SUITE = re.compile(r"\b(\d[\d,]*)\s+(?:trials|episodes|rollouts)\s+(?:for each|per)\s+task suite", re.I)
+TRIALS_OVER_SUITES = re.compile(r"\bevaluated on (?:the )?(?:four |4 )?task suites over (\d[\d,]*) (?:trials|episodes)", re.I)
+TRIALS_TOTAL = re.compile(r"\b(\d[\d,]*) total (?:trials|episodes|rollouts) per statistic", re.I)
+TRIALS_SUBJECT = re.compile(r"^(\S+) results from this work\b")
+
+
+def trials_by_code(ev: Evidence, t: pdfread.Table) -> tuple[int, int, str, str] | None:
+    """A sentence on the table's page that says how many trials stand behind each number of a LIBERO task suite:
+    (trials, page, sentence, subject). Found by code, so it never guesses. Only these forms count:
+    "500 trials for each task suite", "evaluated on four task suites over 500 trials", and, when the numbers
+    are averages over seeds, only a sentence that also states the total ("1500 total trials per statistic").
+    subject is the model a sentence such as "OpenVLA results from this work ..." limits itself to, else ""."""
+    for sent in ev.sentences(t.page):
+        m = TRIALS_PER_SUITE.search(sent) or TRIALS_OVER_SUITES.search(sent)
+        if m is None or len(sent) > 400:
+            continue
+        if re.search(r"\bseeds?\b", sent, re.I):
+            total = TRIALS_TOTAL.search(sent)
+            if total is None:
+                continue  # 500 trials per seed, averaged over seeds: the number behind each value is not stated
+            k = int(total.group(1).replace(",", ""))
+        else:
+            k = int(m.group(1).replace(",", ""))
+        if k > 0 and ev.locate(t.page, sent):
+            subj = TRIALS_SUBJECT.match(sent)
+            return k, t.page, sent, subj.group(1) if subj else ""
+    return None
+
+
+def trials_apply(found: tuple[int, int, str, str] | None, cond: dict, model_title: str) -> bool:
+    """Whether a sentence trials_by_code found holds for this result: a LIBERO task suite (not the average over
+    suites), no perturbation, and the sentence's subject model, if it names one."""
+    if found is None or not str(cond.get("benchmark") or "").endswith("/benchmarks/libero"):
+        return False
+    if cond.get("suite") == cond.get("benchmark") or cond.get("perturbation"):
+        return False
+    subj = found[3]
+    return not subj or normalize_name(model_title).startswith(normalize_name(subj))
 
 
 COLLECT_VERB = re.compile(r"collect|gather|record|crowdsourc|contain|consist|compris|teleoperat", re.I)
@@ -867,6 +927,10 @@ def build_rows(ctx: Context, paper: Paper, ev: Evidence, terms: Terms, reg: Regi
                           "bbox": ev.locate(reading.trials.page, reading.trials.quote)}
             if trials_ref["bbox"] is None:
                 trials_ref = None
+        found = None if trials_ref is not None else trials_by_code(ev, t)
+        code_ref = None
+        if found is not None:
+            code_ref = {"sha256": paper.sha256, "page": found[1], "quote": found[2], "bbox": ev.locate(found[1], found[2])}
         by_row = {r.rid: r for r in t.numeric_rows()}
         col_slugs: dict[str, str] = {}
         for c in reading.columns:
@@ -882,6 +946,11 @@ def build_rows(ctx: Context, paper: Paper, ev: Evidence, terms: Terms, reg: Regi
         plain: dict[str, str] = {}
         counts: dict[tuple[str, str], int] = {}
         for r in reading.rows:
+            # citation brackets and a column name the model tacked on ("FAST (fine-tuned) [38] - Average") are
+            # not part of what sets the row apart
+            r.variant = re.sub(r"\s*\[[\d,\s–-]*\]", "", r.variant)
+            r.variant = re.sub(r"\s*[-–]\s*(average|avg\.?|mean|spatial|object|goal|long|total)\s*$", "", r.variant,
+                               flags=re.I).strip()
             v = GENERIC_VARIANT.sub("", r.variant)
             v = "" if not re.sub(r"[^a-z0-9]", "", v.lower()) else r.variant
             plain[r.row] = v
@@ -893,6 +962,14 @@ def build_rows(ctx: Context, paper: Paper, ev: Evidence, terms: Terms, reg: Regi
         for r in reading.rows:
             if r.row in by_row and by_row[r.row].grouped and " / " not in by_row[r.row].label:
                 continue  # a group whose heading was printed on another page: its model is not on this page
+            rest = re.sub(r"[()]", " ", GENERIC_VARIANT.sub("", r.variant)).strip(" +,;-")
+            if rest and len(rest.split()) == 1:
+                # "π0" with variant "FAST" is the known model π0-FAST, printed as "π0 + FAST"
+                for cand in (f"{r.model}-{rest}", f"{r.model} {rest}", f"{r.model}+{rest}"):
+                    e2 = reg.find(cand, "model")
+                    if e2 is not None:
+                        r.model, r.variant = e2.title, ""
+                        break
             m = entity("model", r.model)
             if m is None or r.row not in by_row:
                 continue
@@ -931,9 +1008,14 @@ def build_rows(ctx: Context, paper: Paper, ev: Evidence, terms: Terms, reg: Regi
                 evidence = [vref]
                 is_avg = cond["suite"] == cond["benchmark"]
                 use_trials = trials_ref is not None and not is_avg
+                n_trials = reading.trials.trials if use_trials else None
                 if use_trials:
                     evidence.append(trials_ref)
                     ev.marks.append(_mark(trials_ref, f"{tslug} trials"))
+                elif code_ref is not None and trials_apply(found, cond, m.title):
+                    use_trials, n_trials = True, found[0]
+                    evidence.append(code_ref)
+                    ev.marks.append(_mark(code_ref, f"{tslug} trials"))
                 if caption_ref is not None:
                     evidence.append(caption_ref)
                     ev.marks.append(_mark(caption_ref, f"{tslug} caption"))
@@ -951,7 +1033,7 @@ def build_rows(ctx: Context, paper: Paper, ev: Evidence, terms: Terms, reg: Regi
                     "iri": iri, "title": title_txt, "model": m.iri, "task": cond["task"],
                     "benchmark": cond["benchmark"], "suite": cond["suite"], "embodiment": cond["embodiment"],
                     "perturbation": cond["perturbation"],
-                    "trials": reading.trials.trials if use_trials else None,
+                    "trials": n_trials,
                     "trials_reported": bool(use_trials), "value": float(value), "metric": c.metric.strip() or "success rate (%)",
                     "evidence": evidence})
 
@@ -1159,6 +1241,8 @@ def ingest(ctx: Context, pdf: Path, model, settings: dict | None, context: int, 
         except Exception as e:  # noqa: BLE001 - the pass adds links; it never stops the paper
             log(f"  training pass skipped: {type(e).__name__}: {e}")
         tables = candidate_tables(pages)
+        if not own:
+            own = own_from_tables(tables, reg)
         log(f"  {len(tables)} candidate results table(s); the paper's model: {', '.join(own) or '?'}")
         table_agent = make_table_agent(model, settings)
         readings = read_tables(table_agent, ev, tables, title, own, reg, terms, context, usage)

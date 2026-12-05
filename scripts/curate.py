@@ -85,6 +85,27 @@ def plan(ctx, cfg: dict, log) -> dict:
             elif not usable_name(kind_of[table], t):
                 drop[r["iri"]] = f"{t!r} is a phrase that describes a {kind_of[table]}, not its name"
 
+    # renames: a title the PDF text garbled ("$\ ho$ 0" for π0, set in a math font) goes into the row with the
+    # right title, made if there is none, and the garbled title is not kept as an alias
+    noalias: set[str] = set()
+    create: dict[str, dict] = {}  # new entity iri -> its row
+    for table in ("models", "datasets"):
+        for bad, good in (cfg.get("rename", {}).get(table) or {}).items():
+            src = next((r for r in tables[table] if r.get("title") == bad), None)
+            if src is None:
+                continue
+            dst = next((r["iri"] for r in tables[table] if r["iri"] != src["iri"] and normalize_name(good) in
+                        {normalize_name(n) for n in [r.get("title") or "", *(r.get("aliases") or [])]}), None)
+            if dst is None:
+                dst = ctx.iri_base + f"{table}/{slug(good)}"
+                row = {k: v for k, v in clean_row(src).items() if k != "aliases"}
+                row.update({"iri": dst, "title": good})
+                create[dst] = row
+                by_iri[dst] = (table, row)
+            merge[src["iri"]] = dst
+            noalias.add(src["iri"])
+            drop.pop(src["iri"], None)
+
     # merges: acronyms, and pairs curation.yaml names
     for table in ("models", "datasets"):
         live = [r for r in tables[table] if r["iri"] not in drop]
@@ -126,7 +147,7 @@ def plan(ctx, cfg: dict, log) -> dict:
         gone = by_iri[old][1]
         patch = {"iri": new}
         aliases = list(keep.get("aliases") or [])
-        for n in [gone.get("title") or "", *(gone.get("aliases") or [])]:
+        for n in ([] if old in noalias else [gone.get("title") or "", *(gone.get("aliases") or [])]):
             if n and normalize_name(n) not in {normalize_name(x) for x in [keep.get("title") or "", *aliases]}:
                 aliases.append(n)
         if aliases != list(keep.get("aliases") or []):
@@ -134,14 +155,21 @@ def plan(ctx, cfg: dict, log) -> dict:
         for col in ("description", "evidence", "model_class", "collection"):
             if col in gone and gone.get(col) and not keep.get(col):
                 patch[col] = gone[col]
-        upserts[table_of(new)][new] = patch
+        upserts[table_of(new)][new] = {**create[new], **patch} if new in create else patch
         iri_map[old] = new
 
     old_slug = {o: o.rsplit("/", 1)[-1] for o in merge}
     new_slug = {o: merge[o].rsplit("/", 1)[-1] for o in merge}
 
+    wrong = {ctx.iri_base + "trained-on/" + k: v for k, v in (cfg.get("wrong_links") or {}).items()}
+    for r in tables["trained_on"]:
+        if r["iri"] in wrong:
+            deletes["trained_on"].add(r["iri"])
+            reasons[r["iri"]] = wrong[r["iri"]]
     for r in tables["trained_on"]:
         m, d = r["model"], r["dataset"]
+        if r["iri"] in wrong:
+            continue
         if m in drop or d in drop:
             deletes["trained_on"].add(r["iri"])
             reasons[r["iri"]] = f"it links {by_iri.get(m, ('', {}))[1].get('title')!r}, a row deleted: {drop.get(m) or drop.get(d)}"
@@ -183,7 +211,7 @@ def plan(ctx, cfg: dict, log) -> dict:
     for t, ups in upserts.items():
         for iri in ups:
             deletes[t].discard(iri)
-    return {"drop": drop, "merge": merge, "deletes": deletes, "upserts": upserts, "reasons": reasons,
+    return {"drop": drop, "merge": merge, "create": create, "deletes": deletes, "upserts": upserts, "reasons": reasons,
             "titles": {i: by_iri[i][1].get("title") for i in list(drop) + list(merge) + list(merge.values())}}
 
 
@@ -191,6 +219,8 @@ def show(p: dict) -> None:
     print(f"rows to delete as not a name / not an entity: {len(p['drop'])}")
     for i, why in p["drop"].items():
         print(f"  - {p['titles'][i]!r}: {why}")
+    for i, r in p["create"].items():
+        print(f"row to make for a rename: {r['title']!r} ({i.rsplit('/', 1)[-1]})")
     print(f"rows to merge: {len(p['merge'])}")
     for a, b in p["merge"].items():
         print(f"  - {p['titles'][a]!r} -> {p['titles'][b]!r}")
@@ -219,6 +249,10 @@ def apply(ctx, p: dict) -> list:
             pl = DeleteObjects().dry_run(ctx, params)
             done.append(DeleteObjects().submit(ctx, params, pl))
 
+    # a row a rename makes comes first, then the rows pointing at a merged row are written again, so nothing
+    # ever points at a missing row
+    for t in ("models", "datasets"):
+        upsert(t, [p["upserts"][t][i] for i in p["create"] if i in p["upserts"][t]])
     # rows pointing at a merged row are written again first, so nothing ever points at a missing row
     upsert("trained_on", list(p["upserts"]["trained_on"].values()))
     upsert("results", list(p["upserts"]["results"].values()))
@@ -227,7 +261,7 @@ def apply(ctx, p: dict) -> list:
         delete(t, p["deletes"][t], p["reasons"])
     # the merged row's names become aliases of the row it went into, once that row's names are free
     for t in ("models", "datasets"):
-        upsert(t, list(p["upserts"][t].values()))
+        upsert(t, [r for i, r in p["upserts"][t].items() if i not in p["create"]])
     return done
 
 

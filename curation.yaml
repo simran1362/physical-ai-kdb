@@ -7,7 +7,35 @@ not_entities:
   L1 regression: "L1 regression is a training objective (the loss OpenVLA-OFT uses), not a model"
   Adaptive Action Ensemble: "Adaptive Action Ensemble is CogACT's inference strategy for combining action predictions, not a model"
   action expert: "the action expert is a module inside π0, not a model of its own"
+  different VLAs: "'different VLAs' describes a group of models, not one model"
+  Robot Transformers: "'Robot Transformers' names a family of policy frameworks the paper cites together, not one model"
+  System 1: "System 1 is the action module inside GR00T N1, not a model of its own"
+  System 2: "System 2 is the reasoning module inside GR00T N1, not a model of its own"
+  SFT: "SFT (supervised fine-tuning) is a training stage; the rows were read from the labels of a bar chart, not a table"
+  SFT SFT: "the labels of a bar chart of training stages (SFT, RL), read as a table by mistake; not a model"
+  DPO: "DPO is a reinforcement-learning algorithm, not a model"
+  GRPO: "GRPO is a reinforcement-learning algorithm, not a model"
+  PPO: "PPO is a reinforcement-learning algorithm, not a model"
+  DDIM: "DDIM is a diffusion sampling method, not a model"
+  DDPM: "DDPM is a diffusion model formulation that Diffusion Policy builds on, not a model of the library"
+  ER: "ER (experience replay) is a lifelong-learning algorithm of the LIBERO benchmark, not a model"
+  veRL: "veRL is the reinforcement-learning training framework SimpleVLA-RL builds on, not a model"
+  E θ∼s Diff: "'E θ∼s Diff' is the paper's math notation for an ablation baseline (a diffusion head on its backbone), not a model name"
+
+rename:  # titles the PDF text garbled; the row goes into the row with the right title (made if missing), with no alias
+  models:
+    '$\ ho$ 0': π0
+    '$\ ho$ 0 + FAST': π0-FAST
 
 same:  # rows that are one thing; the first name is merged into the second
+  models:
+    Eagle-2 VLM: Eagle-2
+    diffusion transformer (DiT): DiT
   datasets:
     Xembodiment dataset: Open X-Embodiment
+    OXE dataset: Open X-Embodiment
+
+wrong_links:  # trained_on rows whose sentence does not say what the row says
+  siglip/open-x-embodiment: "the sentence says NORA ('It') was pretrained on Open X-Embodiment, not SigLIP; NORA's row holds that link"
+  tracevla/bridgedata-v2: "the sentence says new demonstrations were collected for fine-tuning, not that TraceVLA was trained on BridgeData V2"
+  prismatic/open-x-embodiment: "the sentence describes how OpenVLA was built (training its Prismatic backbone on OXE); OpenVLA's row holds that link"
