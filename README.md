@@ -7,6 +7,9 @@ in an annotated copy of the PDF.
 **Lake exports (Google Drive):** https://drive.google.com/drive/folders/1kT_VX9s2uCUYPhr5HX0icmBk8sMLOwij
 (`simran-349` is Submission 1, `simran-357` is Submission 2; restore one with `uv run okf-restore <folder> restored`)
 
+**Demo video:** https://youtu.be/a-yV6XlL1Ls
+(one uncut recording: a multi-paper question, a question the library cannot answer, `--show`, `--save` with okf-validate and okf-ground, and `history`. The `--show` images are in https://drive.google.com/drive/folders/1i9fJ6DS9BLXZDJUDTn6ZtoGMcbG2lWuP)
+
 ```
 kdb/papers/<id>.pdf ─ ingest ─▶ facts (3-page chunks) + tables (one at a time) ─▶ rows ─ UpsertObjects ─▶ lake
                                         │ every quote checked with find_quote            │
